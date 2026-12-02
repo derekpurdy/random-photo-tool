@@ -18,9 +18,10 @@ duplicate images in a browser UI.
   action when configured. Compose runs without a photo mount by default;
   `compose.photos.yaml` adds an external photo bind mount. Bind the web port
   to localhost by default.
-- Daily scans are optional and disabled by default. Use
-  `DAILY_SCAN_ENABLED` and `DAILY_SCAN_TIME` (`HH:MM`, interpreted in
-  container timezone `TZ`) to configure them.
+- Scheduled scans are optional and disabled by default. Use
+  `DAILY_SCAN_ENABLED`, `DAILY_SCAN_SCHEDULE` (`@daily` or `@weekly`), and
+  `DAILY_SCAN_TIME` (`HH:MM`, interpreted in container timezone `TZ`) to
+  configure them.
 - Compare the resolved photo-root path and its filesystem device/inode with
   the saved identity at startup. Clear saved scan results when the identity
   changes; adopt existing results when no identity has been recorded yet.

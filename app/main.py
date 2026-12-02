@@ -6,6 +6,7 @@ import os
 import threading
 from contextlib import asynccontextmanager
 from datetime import datetime, time, timedelta, timezone
+from enum import Enum
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
@@ -52,6 +53,20 @@ def _parse_daily_scan_time(value: str) -> time:
     return parsed
 
 
+class DailyScanSchedule(str, Enum):
+    DAILY = "@daily"
+    WEEKLY = "@weekly"
+
+
+def _parse_daily_scan_schedule(value: str) -> DailyScanSchedule:
+    try:
+        return DailyScanSchedule(value.strip().lower())
+    except ValueError as error:
+        raise ValueError(
+            "DAILY_SCAN_SCHEDULE must be @daily or @weekly."
+        ) from error
+
+
 class ScanAlreadyRunningError(Exception):
     pass
 
@@ -59,6 +74,7 @@ class ScanAlreadyRunningError(Exception):
 async def _run_daily_scans(
     scan_manager: ScanManager,
     daily_scan_time: time,
+    daily_scan_schedule: DailyScanSchedule,
     *,
     now: Callable[[], datetime] = datetime.now,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
@@ -66,7 +82,12 @@ async def _run_daily_scans(
     while True:
         current_time = now()
         next_scan = datetime.combine(current_time.date(), daily_scan_time)
-        if next_scan <= current_time:
+        if daily_scan_schedule is DailyScanSchedule.WEEKLY:
+            days_until_sunday = (6 - current_time.weekday()) % 7
+            next_scan += timedelta(days=days_until_sunday)
+            if next_scan <= current_time:
+                next_scan += timedelta(days=7)
+        elif next_scan <= current_time:
             next_scan += timedelta(days=1)
         await sleep(max(0, next_scan.timestamp() - current_time.timestamp()))
 
@@ -173,6 +194,9 @@ def create_app(
     daily_scan_time = _parse_daily_scan_time(
         os.getenv("DAILY_SCAN_TIME", "02:00")
     )
+    daily_scan_schedule = _parse_daily_scan_schedule(
+        os.getenv("DAILY_SCAN_SCHEDULE", "@daily")
+    )
 
     database = Database(configured_database_path)
     scan_manager = ScanManager(configured_photo_root, database)
@@ -205,7 +229,11 @@ def create_app(
             scan_manager.start_scan()
         if daily_scan_enabled:
             daily_scan_task = asyncio.create_task(
-                _run_daily_scans(scan_manager, daily_scan_time),
+                _run_daily_scans(
+                    scan_manager,
+                    daily_scan_time,
+                    daily_scan_schedule,
+                ),
                 name="daily-photo-scan",
             )
             daily_scan_task.add_done_callback(_log_daily_scan_failure)

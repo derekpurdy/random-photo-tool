@@ -10,7 +10,9 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from app.main import (
+    DailyScanSchedule,
     ScanAlreadyRunningError,
+    _parse_daily_scan_schedule,
     _parse_daily_scan_time,
     _run_daily_scans,
     create_app,
@@ -39,6 +41,13 @@ def test_daily_scan_time_requires_zero_padded_24_hour_hh_mm() -> None:
         _parse_daily_scan_time("2:05")
     with pytest.raises(ValueError, match="HH:MM"):
         _parse_daily_scan_time("25:00")
+
+
+def test_daily_scan_schedule_accepts_daily_and_weekly() -> None:
+    assert _parse_daily_scan_schedule("@daily") is DailyScanSchedule.DAILY
+    assert _parse_daily_scan_schedule("@weekly") is DailyScanSchedule.WEEKLY
+    with pytest.raises(ValueError, match="@daily or @weekly"):
+        _parse_daily_scan_schedule("@monthly")
 
 
 def test_daily_scheduler_waits_for_current_scan_and_runs_at_next_time() -> None:
@@ -71,6 +80,7 @@ def test_daily_scheduler_waits_for_current_scan_and_runs_at_next_time() -> None:
             _run_daily_scans(
                 manager,
                 datetime_time(2, 0),
+                DailyScanSchedule.DAILY,
                 now=lambda: current_time,
                 sleep=controlled_sleep,
             )
@@ -78,6 +88,44 @@ def test_daily_scheduler_waits_for_current_scan_and_runs_at_next_time() -> None:
 
     assert manager.calls == 2
     assert current_time == datetime(2026, 12, 1, 2, 0, 1)
+
+
+def test_weekly_scheduler_runs_sunday_at_configured_time() -> None:
+    current_time = datetime(2026, 12, 7, 12, 0)
+
+    class FakeScanManager:
+        calls = 0
+
+        def start_scan(self) -> None:
+            self.calls += 1
+
+    class StopScheduler(Exception):
+        pass
+
+    manager = FakeScanManager()
+    sleeps = 0
+
+    async def controlled_sleep(seconds: float) -> None:
+        nonlocal current_time, sleeps
+        sleeps += 1
+        if sleeps == 1:
+            current_time += timedelta(seconds=seconds)
+        else:
+            raise StopScheduler
+
+    with pytest.raises(StopScheduler):
+        asyncio.run(
+            _run_daily_scans(
+                manager,
+                datetime_time(14, 0),
+                DailyScanSchedule.WEEKLY,
+                now=lambda: current_time,
+                sleep=controlled_sleep,
+            )
+        )
+
+    assert manager.calls == 1
+    assert current_time == datetime(2026, 12, 13, 14, 0)
 
 
 def test_daily_scan_environment_starts_scheduler(
@@ -88,13 +136,15 @@ def test_daily_scan_environment_starts_scheduler(
     photo_root.mkdir()
     monkeypatch.setenv("DAILY_SCAN_ENABLED", "true")
     monkeypatch.setenv("DAILY_SCAN_TIME", "03:15")
-    scheduled_times: list[datetime_time] = []
+    monkeypatch.setenv("DAILY_SCAN_SCHEDULE", "@weekly")
+    scheduled_schedules: list[tuple[datetime_time, DailyScanSchedule]] = []
 
     async def fake_scheduler(
         _scan_manager: object,
         scheduled_time: datetime_time,
+        schedule: DailyScanSchedule,
     ) -> None:
-        scheduled_times.append(scheduled_time)
+        scheduled_schedules.append((scheduled_time, schedule))
         await asyncio.Event().wait()
 
     monkeypatch.setattr("app.main._run_daily_scans", fake_scheduler)
@@ -106,7 +156,9 @@ def test_daily_scan_environment_starts_scheduler(
 
     with TestClient(app) as client:
         assert client.get("/healthz").status_code == 200
-        assert scheduled_times == [datetime_time(3, 15)]
+        assert scheduled_schedules == [
+            (datetime_time(3, 15), DailyScanSchedule.WEEKLY)
+        ]
 
 
 def test_daily_scheduler_is_disabled_by_default(
@@ -122,6 +174,7 @@ def test_daily_scheduler_is_disabled_by_default(
     async def fake_scheduler(
         _scan_manager: object,
         _scheduled_time: datetime_time,
+        _schedule: DailyScanSchedule,
     ) -> None:
         nonlocal scheduler_started
         scheduler_started = True

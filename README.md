@@ -51,15 +51,31 @@ set `PHOTO_SOURCE` in `.env` and start with the photo-mount overlay:
 docker compose -f compose.yaml -f compose.photos.yaml up --build -d
 ```
 
+### Configuration variables
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `PHOTO_SOURCE` | Not set | Host photo directory to mount at `/media/photos` when using `compose.photos.yaml`; required by that overlay. |
+| `APP_PORT` | `8000` | Host port for the web interface. |
+| `PUID` | `1000` | User ID used when building the container image; should be able to write to `config/` and the photo directory when mounted. |
+| `PGID` | `1000` | Group ID used when building the container image. |
+| `SCAN_ON_STARTUP` | `true` | Run a scan when the app starts. |
+| `DAILY_SCAN_ENABLED` | `false` | Enable automatic scheduled scans. |
+| `DAILY_SCAN_SCHEDULE` | `@daily` | Schedule frequency: `@daily` or `@weekly` (every Sunday). |
+| `DAILY_SCAN_TIME` | `02:00` | Scan time in 24-hour `HH:MM` format, in the container timezone. |
+| `TZ` | `Etc/UTC` | Container timezone used by scheduled scans; use an IANA timezone such as `America/Toronto`. |
+| `PHOTO_ROOT` | `/media/photos` | Container directory to scan. Compose sets this; if the default mount is absent, the app uses `/data/photos`. |
+| `DATABASE_PATH` | `/config/random-photo-tool.sqlite3` | SQLite database location. Compose sets this path under the persistent `/config` mount. |
+
+Compose maps `PUID` and `PGID` to the Docker build arguments `APP_UID` and
+`APP_GID`, respectively.
+
 The app scans on startup by default. Click **Scan photos** to run another
 scan. Set `SCAN_ON_STARTUP=false` in `.env` to disable the startup scan.
 Scan data is stored in `config/random-photo-tool.sqlite3`.
 
-Daily scans are disabled by default. Set `DAILY_SCAN_ENABLED=true` to enable
-them and `DAILY_SCAN_TIME=02:00` to choose the daily time in 24-hour `HH:MM`
-format. The time uses the container timezone, configured with `TZ` (for
-example, `TZ=America/Toronto`). If a scan is already running at that time,
-the scheduled scan starts after it finishes.
+If a scan is already running at the scheduled time, the scheduled scan starts
+after it finishes.
 
 At startup, the app compares the resolved photo-root path and its filesystem
 device/inode with the saved identity. If they differ, it clears the old scan
@@ -82,8 +98,8 @@ database under `/config`, and runs as Unraid's common `nobody:users` IDs
 (`99:100`). If no photo path is configured, the app uses `/data/photos`
 inside the container. Adjust the host paths and permissions to match your
 shares. The photo path must be writable for confirmed deletions.
-Daily scans can be enabled with the `DAILY_SCAN_ENABLED` variable and
-configured using `DAILY_SCAN_TIME` and the `TZ` timezone variable.
+Scheduled scans can be enabled with `DAILY_SCAN_ENABLED` and configured using
+`DAILY_SCAN_SCHEDULE`, `DAILY_SCAN_TIME`, and the `TZ` timezone variable.
 
 The GHCR package must be public for Unraid to pull it without registry
 credentials. If it remains private, configure GHCR authentication in Unraid.

@@ -13,7 +13,7 @@ applyTo: 'app/**/*.py, tests/**/*.py'
 - At startup, compare the photo root's resolved path, device, and inode with
   the saved root identity. Clear saved scan results when the identity changes;
   preserve existing results when first recording an identity.
-- Keep daily scan scheduling opt-in and use the container's configured
+- Keep daily/weekly scan scheduling opt-in and use the container's configured
   timezone. Do not run overlapping scans; wait for an active scan to finish
   before starting a scheduled scan.
 - Keep scans read-only. Do not add automatic deletion, bulk deletion, or
