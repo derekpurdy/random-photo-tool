@@ -1,5 +1,11 @@
 ## Unreleased
 
+### Fixed
+
+- Start scans without a `/media/photos` mount by using the container-local
+  `/data/photos` directory.
+- Detect photo-root identity changes at startup and clear stale scan results.
+
 ### Added
 
 - Initial Dockerized web app for finding duplicate files in a mounted photo

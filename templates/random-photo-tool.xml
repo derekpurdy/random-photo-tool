@@ -15,7 +15,7 @@
   <TemplateURL>https://raw.githubusercontent.com/derekpurdy/random-photo-tool/main/templates/random-photo-tool.xml</TemplateURL>
   <ExtraParams>--user=99:100</ExtraParams>
   <Config Name="Web UI Port" Target="8000" Default="8000" Mode="tcp" Description="Web interface port" Type="Port" Display="always" Required="true" Mask="false">8000</Config>
-  <Config Name="Photo Library" Target="/media/photos" Default="" Mode="rw" Description="Photo directory to scan. Confirmed deletions are permanent." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/photos</Config>
+  <Config Name="Photo Library" Target="/media/photos" Default="" Mode="rw" Description="Optional photo directory. If omitted, the container-local /data/photos directory is used. Confirmed deletions are permanent." Type="Path" Display="always" Required="false" Mask="false"></Config>
   <Config Name="App Configuration" Target="/config" Default="" Mode="rw" Description="Persistent database and application data" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/random-photo-tool</Config>
   <Config Name="Scan On Startup" Target="SCAN_ON_STARTUP" Default="true" Mode="" Description="Start a scan when the container launches" Type="Variable" Display="always" Required="false" Mask="false">true</Config>
 </Container>

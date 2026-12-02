@@ -14,9 +14,6 @@ services:
     restart: unless-stopped
     volumes:
       - type: bind
-        source: ${PHOTO_SOURCE:?Set PHOTO_SOURCE in .env}
-        target: /media/photos
-      - type: bind
         source: ./config
         target: /config
 

@@ -1,0 +1,6 @@
+services:
+  web:
+    volumes:
+      - type: bind
+        source: ${PHOTO_SOURCE:?Set PHOTO_SOURCE in .env}
+        target: /media/photos

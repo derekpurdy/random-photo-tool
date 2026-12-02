@@ -19,40 +19,56 @@ support enabled through `pillow-heif`.
 - Explicitly confirmed removal of a selected duplicate image
 - Progress, scan summaries, and warnings for unreadable or changing files
 - SQLite-backed scan status and results stored in the local `config/` directory
+- Container-local `/data/photos` fallback when the default photo mount is
+  absent
 - Web port bound to localhost by default
 
 ### Quick start with Docker Compose
 
 1. Copy `.env.example` to `.env`.
-2. Set `PHOTO_SOURCE` in `.env` to the host directory containing your photos.
-3. Set `PUID` and `PGID` to an account that can read and write the photo
-   directory and the `config/` directory.
-4. Build and start the app:
+2. Set `PUID` and `PGID` to an account that can write to `config/` and, when
+   using the photo-mount overlay, the host photo directory.
+3. Build and start the app:
 
    ```sh
    docker compose up --build -d
    ```
 
-5. Open <http://127.0.0.1:8000>.
+4. Open <http://127.0.0.1:8000>.
+
+By default, no photo directory is mounted; the app scans its container-local
+`/data/photos` directory. This fallback is not persistent across container
+replacement unless you mount storage for it. To scan a host photo directory,
+set `PHOTO_SOURCE` in `.env` and start with the photo-mount overlay:
+
+```sh
+docker compose -f compose.yaml -f compose.photos.yaml up --build -d
+```
 
 The app scans on startup by default. Click **Scan photos** to run another
 scan. Set `SCAN_ON_STARTUP=false` in `.env` to disable the startup scan.
 Scan data is stored in `config/random-photo-tool.sqlite3`.
+At startup, the app compares the resolved photo-root path and its filesystem
+device/inode with the saved identity. If they differ, it clears the old scan
+records before scanning the new source. Existing databases without a saved
+identity are adopted on first startup without clearing their scan records.
 
-The photo directory is mounted read-write so confirmed duplicate images can
-be removed. The app does not change files during a scan. Deletion is
-permanent and should only be enabled for photo directories you intend to
-manage. To expose the web app on another interface, change the host binding
-in `compose.yaml` and configure suitable network access controls first.
+With the photo-mount overlay, the host photo directory is mounted read-write
+so confirmed duplicate images can be removed. The app does not change files
+during a scan. Deletion is permanent and should only be enabled for photo
+directories you intend to manage. To expose the web app on another interface,
+change the host binding in `compose.yaml` and configure suitable network
+access controls first.
 
 ### Unraid
 
 The Unraid template is available at
 [templates/random-photo-tool.xml](./templates/random-photo-tool.xml).
-It maps the photo library to `/media/photos`, persists the database under
-`/config`, and runs as Unraid's common `nobody:users` IDs (`99:100`). Adjust
-the host paths and permissions to match your shares. The photo path must be
-writable for confirmed deletions.
+It optionally maps the photo library to `/media/photos`, persists the
+database under `/config`, and runs as Unraid's common `nobody:users` IDs
+(`99:100`). If no photo path is configured, the app uses `/data/photos`
+inside the container. Adjust the host paths and permissions to match your
+shares. The photo path must be writable for confirmed deletions.
 
 The GHCR package must be public for Unraid to pull it without registry
 credentials. If it remains private, configure GHCR authentication in Unraid.

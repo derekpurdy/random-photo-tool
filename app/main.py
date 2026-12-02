@@ -24,6 +24,8 @@ from app.scanner import scan_directory
 
 logger = logging.getLogger(__name__)
 BASE_DIR = Path(__file__).resolve().parent
+DEFAULT_PHOTO_ROOT = Path("/media/photos")
+CONTAINER_LOCAL_PHOTO_ROOT = Path("/data/photos")
 
 
 def _now() -> str:
@@ -98,9 +100,18 @@ def create_app(
     database_path: Path | None = None,
     scan_on_startup: bool | None = None,
 ) -> FastAPI:
-    configured_photo_root = photo_root or Path(
-        os.getenv("PHOTO_ROOT", "/media/photos")
+    configured_photo_root = (
+        photo_root
+        if photo_root is not None
+        else Path(os.getenv("PHOTO_ROOT", str(DEFAULT_PHOTO_ROOT)))
     )
+    use_container_local_photo_root = (
+        configured_photo_root == DEFAULT_PHOTO_ROOT
+        and not configured_photo_root.exists()
+    )
+    if use_container_local_photo_root:
+        configured_photo_root = CONTAINER_LOCAL_PHOTO_ROOT
+
     configured_database_path = database_path or Path(
         os.getenv("DATABASE_PATH", "/config/random-photo-tool.sqlite3")
     )
@@ -116,6 +127,25 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         database.initialize()
+        if use_container_local_photo_root:
+            logger.warning(
+                "Photo directory %s is not mounted; using container-local "
+                "directory %s",
+                DEFAULT_PHOTO_ROOT,
+                configured_photo_root,
+            )
+            configured_photo_root.mkdir(parents=True, exist_ok=True)
+        if configured_photo_root.is_dir():
+            photo_root_metadata = configured_photo_root.stat()
+            if database.update_photo_root_identity(
+                str(configured_photo_root.resolve()),
+                photo_root_metadata.st_dev,
+                photo_root_metadata.st_ino,
+            ):
+                logger.warning(
+                    "Photo root identity changed; cleared saved scans for %s",
+                    configured_photo_root,
+                )
         database.mark_running_scans_interrupted(_now())
         if startup_scan:
             scan_manager.start_scan()

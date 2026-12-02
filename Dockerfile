@@ -15,8 +15,9 @@ COPY app ./app
 RUN groupadd --gid "${APP_GID}" app \
     && useradd --uid "${APP_UID}" --gid app --no-create-home \
         --shell /usr/sbin/nologin app \
-    && mkdir -p /data \
-    && chown app:app /data
+    && mkdir -p /data/photos \
+    && chown app:app /data \
+    && chmod 0777 /data/photos
 
 USER app
 

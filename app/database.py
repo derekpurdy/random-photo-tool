@@ -60,8 +60,58 @@ class Database:
                     path TEXT NOT NULL,
                     message TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS photo_root_identity (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    path TEXT NOT NULL,
+                    device INTEGER NOT NULL,
+                    inode INTEGER NOT NULL
+                );
                 """
             )
+
+    def update_photo_root_identity(
+        self,
+        path: str,
+        device: int,
+        inode: int,
+    ) -> bool:
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT path, device, inode
+                FROM photo_root_identity
+                WHERE id = 1
+                """
+            ).fetchone()
+
+            if row is None:
+                connection.execute(
+                    """
+                    INSERT INTO photo_root_identity (id, path, device, inode)
+                    VALUES (1, ?, ?, ?)
+                    """,
+                    (path, device, inode),
+                )
+                return False
+
+            if (
+                row["path"] == path
+                and row["device"] == device
+                and row["inode"] == inode
+            ):
+                return False
+
+            connection.execute("DELETE FROM scans")
+            connection.execute(
+                """
+                UPDATE photo_root_identity
+                SET path = ?, device = ?, inode = ?
+                WHERE id = 1
+                """,
+                (path, device, inode),
+            )
+            return True
 
     def mark_running_scans_interrupted(self, completed_at: str) -> None:
         with self._connect() as connection:

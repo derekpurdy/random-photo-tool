@@ -3,6 +3,7 @@ import time
 from io import BytesIO
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
@@ -65,6 +66,70 @@ def test_manual_scan_returns_image_duplicate_results(tmp_path: Path) -> None:
         assert preview.status_code == 200
         assert preview.headers["content-type"] == "image/jpeg"
         assert Image.open(BytesIO(preview.content)).size == (8, 6)
+
+
+def test_startup_uses_container_local_directory_when_default_mount_is_missing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    missing_photo_root = tmp_path / "mounted-photos"
+    local_photo_root = tmp_path / "container-photos"
+    monkeypatch.setattr("app.main.DEFAULT_PHOTO_ROOT", missing_photo_root)
+    monkeypatch.setattr("app.main.CONTAINER_LOCAL_PHOTO_ROOT", local_photo_root)
+    monkeypatch.setenv("PHOTO_ROOT", str(missing_photo_root))
+    app = create_app(
+        database_path=tmp_path / "config" / "test.sqlite3",
+        scan_on_startup=True,
+    )
+
+    with TestClient(app) as client:
+        scan = wait_for_scan(client)
+
+    assert local_photo_root.is_dir()
+    assert scan["status"] == "completed"
+    assert scan["files_scanned"] == 0
+
+
+def test_missing_custom_photo_root_still_fails_scan(tmp_path: Path) -> None:
+    app = create_app(
+        photo_root=tmp_path / "custom-photos",
+        database_path=tmp_path / "config" / "test.sqlite3",
+        scan_on_startup=True,
+    )
+
+    with TestClient(app) as client:
+        scan = wait_for_scan(client)
+
+    assert scan["status"] == "failed"
+    assert "Photo directory does not exist" in scan["error_message"]
+
+
+def test_changed_photo_mount_clears_previous_scan_results(
+    tmp_path: Path,
+) -> None:
+    photo_root = tmp_path / "photos"
+    photo_root.mkdir()
+    database_path = tmp_path / "config" / "test.sqlite3"
+    first_app = create_app(
+        photo_root=photo_root,
+        database_path=database_path,
+        scan_on_startup=True,
+    )
+
+    with TestClient(first_app) as client:
+        scan = wait_for_scan(client)
+        assert scan["status"] == "completed"
+
+    photo_root.rename(tmp_path / "old-photos")
+    photo_root.mkdir()
+    second_app = create_app(
+        photo_root=photo_root,
+        database_path=database_path,
+        scan_on_startup=False,
+    )
+
+    with TestClient(second_app) as client:
+        assert client.get("/api/scans/latest").json()["scan"] is None
 
 
 def test_delete_removes_only_selected_duplicate_and_updates_results(
