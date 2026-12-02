@@ -8,6 +8,7 @@
 
 ### Added
 
+- Add a current app screenshot to the README.
 - Stream live identical and similar-photo results with previews during scans.
 - Show EXIF capture dates, embedded keywords, and GPS coordinates on
   duplicate comparison cards.

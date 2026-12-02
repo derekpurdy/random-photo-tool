@@ -13,6 +13,10 @@ entire mounted directory, including files in different nested folders.
 It also finds visually similar near-duplicates using perceptual hashes; those
 matches include a percentage score and require review before deletion.
 
+![Photo duplicate comparison with metadata](./docs/images/duplicate-comparison.png)
+
+*Shown with synthetic sample photos.*
+
 Image formats are detected from file contents using Pillow, with HEIF/HEIC
 support enabled through `pillow-heif`.
 
