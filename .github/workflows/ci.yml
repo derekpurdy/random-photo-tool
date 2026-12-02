@@ -18,7 +18,7 @@ jobs:
         python-version: ["3.12", "3.13"]
     steps:
       - name: Check out source
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
       - name: Set up Python
         uses: actions/setup-python@v6
         with:
@@ -37,7 +37,7 @@ jobs:
     needs: test
     steps:
       - name: Check out source
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
       - name: Build image
         run: docker build --tag random-photo-tool:ci .
 
@@ -51,7 +51,7 @@ jobs:
       packages: write
     steps:
       - name: Check out source
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
       - name: Log in to GitHub Container Registry
