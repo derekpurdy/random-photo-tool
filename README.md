@@ -65,8 +65,18 @@ The server listens on `http://127.0.0.1:8000` during local development.
 python -m pytest
 ```
 
-GitHub Actions runs the test suite on Python 3.12 and 3.13, then builds the
-Docker image. The workflow does not publish the image to a registry.
+GitHub Actions runs the test suite on Python 3.12 and 3.13. Pull requests
+build the Docker image without publishing it. Every branch push builds and
+publishes the image to `ghcr.io/derekpurdy/random-photo-tool`, tagged with the
+branch name and full commit SHA. Pushes to the default branch also update
+`latest`.
+
+The package's visibility is controlled by its GitHub Container Registry
+settings. For example, pull the latest default-branch image with:
+
+```sh
+docker pull ghcr.io/derekpurdy/random-photo-tool:latest
+```
 
 ### API
 
