@@ -3,7 +3,7 @@ import time
 from io import BytesIO
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageDraw
 import pytest
 
 from app.scanner import scan_directory
@@ -12,6 +12,26 @@ from app.scanner import scan_directory
 def image_bytes(color: tuple[int, int, int], format: str = "PNG") -> bytes:
     output = BytesIO()
     Image.new("RGB", (4, 3), color=color).save(output, format=format)
+    return output.getvalue()
+
+
+def patterned_image_bytes(
+    format: str = "PNG",
+    brightness: float = 1.0,
+    variant: bool = False,
+) -> bytes:
+    image = Image.new("RGB", (128, 96), color=(235, 230, 220))
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((10, 8, 84, 82), fill=(40, 100, 170))
+    draw.ellipse((48, 20, 116, 88), fill=(205, 65, 50))
+    draw.line((4, 90, 124, 5), fill=(35, 40, 45), width=4)
+    if variant:
+        draw.rectangle((0, 0, 20, 20), fill=(0, 0, 0))
+    if brightness != 1.0:
+        image = image.point(lambda value: int(value * brightness))
+    output = BytesIO()
+    options = {"quality": 90} if format == "JPEG" else {}
+    image.save(output, format=format, **options)
     return output.getvalue()
 
 
@@ -80,6 +100,39 @@ def test_finds_identical_images_in_different_directories(tmp_path: Path) -> None
     }
     assert result.duplicate_groups[0].files[0].width == 4
     assert result.duplicate_groups[0].files[0].height == 3
+
+
+def test_finds_similar_images_and_reports_percentage(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "original.png").write_bytes(patterned_image_bytes())
+    (tmp_path / "recompressed.jpg").write_bytes(
+        patterned_image_bytes("JPEG", brightness=0.97, variant=True)
+    )
+
+    result = scan_directory(tmp_path)
+
+    assert result.duplicate_groups == ()
+    assert len(result.similar_groups) == 1
+    group = result.similar_groups[0]
+    assert 75 <= group.similarity < 100
+    assert {file.path for file in group.files} == {
+        "original.png",
+        "recompressed.jpg",
+    }
+
+
+def test_identical_images_are_not_repeated_as_similar(
+    tmp_path: Path,
+) -> None:
+    content = patterned_image_bytes()
+    (tmp_path / "one.png").write_bytes(content)
+    (tmp_path / "two.png").write_bytes(content)
+
+    result = scan_directory(tmp_path)
+
+    assert len(result.duplicate_groups) == 1
+    assert result.similar_groups == ()
 
 
 def test_extracts_embedded_dates_keywords_and_gps(tmp_path: Path) -> None:

@@ -2,7 +2,7 @@ import sqlite3
 from pathlib import Path
 
 from app.database import Database
-from app.scanner import DuplicateGroup, ScanResult, ScannedFile
+from app.scanner import DuplicateGroup, ScanResult, ScannedFile, SimilarGroup
 
 
 def scanned_file(
@@ -11,10 +11,12 @@ def scanned_file(
     *,
     changed_ns: int = 1,
     sha256: str | None = None,
+    perceptual_hash: str | None = None,
+    size_bytes: int = 123,
 ) -> ScannedFile:
     return ScannedFile(
         path=name,
-        size_bytes=123,
+        size_bytes=size_bytes,
         modified_at="2024-01-01T00:00:00+00:00",
         absolute_path=tmp_path / name,
         device=1,
@@ -29,6 +31,7 @@ def scanned_file(
         longitude=-73.6,
         changed_ns=changed_ns,
         sha256=sha256,
+        perceptual_hash=perceptual_hash,
     )
 
 
@@ -64,6 +67,22 @@ def test_initialize_migrates_existing_duplicate_file_table(
         )
         connection.execute(
             """
+            CREATE TABLE duplicate_groups (
+                id INTEGER PRIMARY KEY,
+                scan_id INTEGER NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                sha256 TEXT NOT NULL
+            )
+            """
+        )
+        connection.execute(
+            """
+            INSERT INTO duplicate_groups (id, scan_id, size_bytes, sha256)
+            VALUES (1, 1, 123, 'legacy-hash')
+            """
+        )
+        connection.execute(
+            """
             CREATE TABLE duplicate_files (
                 id INTEGER PRIMARY KEY,
                 group_id INTEGER NOT NULL,
@@ -84,7 +103,44 @@ def test_initialize_migrates_existing_duplicate_file_table(
             INSERT INTO duplicate_files (
                 group_id, path, modified_at, modified_ns, device, inode,
                 image_format, width, height
-            ) VALUES (1, 'photo.jpg', '2024-01-01', 1, 1, 1, 'JPEG', 4, 3)
+            ) VALUES
+                (1, 'photo.jpg', '2024-01-01', 1, 1, 1, 'JPEG', 4, 3),
+                (1, 'photo-copy.jpg', '2024-01-01', 1, 1, 1, 'JPEG', 4, 3)
+            """
+        )
+        connection.execute(
+            """
+            CREATE TABLE photo_file_catalog (
+                path TEXT PRIMARY KEY,
+                size_bytes INTEGER NOT NULL,
+                modified_at TEXT NOT NULL,
+                modified_ns INTEGER NOT NULL,
+                changed_ns INTEGER NOT NULL,
+                device INTEGER NOT NULL,
+                inode INTEGER NOT NULL,
+                image_format TEXT NOT NULL,
+                width INTEGER NOT NULL,
+                height INTEGER NOT NULL,
+                capture_date TEXT,
+                keywords_json TEXT NOT NULL DEFAULT '[]',
+                latitude REAL,
+                longitude REAL,
+                sha256 TEXT,
+                last_seen_scan_id INTEGER NOT NULL
+            )
+            """
+        )
+        connection.execute(
+            """
+            INSERT INTO photo_file_catalog (
+                path, size_bytes, modified_at, modified_ns, changed_ns,
+                device, inode, image_format, width, height, sha256,
+                last_seen_scan_id
+            )
+            VALUES (
+                'cached.jpg', 10, '2024-01-01', 1, 1, 1, 1, 'JPEG', 4, 3,
+                'cached-hash', 1
+            )
             """
         )
 
@@ -95,11 +151,24 @@ def test_initialize_migrates_existing_duplicate_file_table(
             row[1]
             for row in connection.execute("PRAGMA table_info(duplicate_files)")
         }
+        group_columns = {
+            row[1]
+            for row in connection.execute("PRAGMA table_info(duplicate_groups)")
+        }
+        catalog_columns = {
+            row[1]
+            for row in connection.execute(
+                "PRAGMA table_info(photo_file_catalog)"
+            )
+        }
         scan_columns = {
             row[1] for row in connection.execute("PRAGMA table_info(scans)")
         }
         scan = connection.execute(
             "SELECT files_reused FROM scans"
+        ).fetchone()
+        group = connection.execute(
+            "SELECT match_type, similarity FROM duplicate_groups"
         ).fetchone()
         row = connection.execute(
             """
@@ -109,9 +178,23 @@ def test_initialize_migrates_existing_duplicate_file_table(
         ).fetchone()
 
     assert {"capture_date", "keywords_json", "latitude", "longitude"} <= columns
+    assert {"size_bytes", "sha256"} <= columns
+    assert {"match_type", "similarity"} <= group_columns
+    assert "perceptual_hash" in catalog_columns
     assert "files_reused" in scan_columns
     assert scan == (0,)
+    assert group == ("identical", None)
     assert row == (None, "[]", None, None)
+    cached_file = Database(database_path).file_catalog(tmp_path)["cached.jpg"]
+    assert cached_file.sha256 == "cached-hash"
+    assert cached_file.perceptual_hash is None
+    legacy_database = Database(database_path)
+    legacy_group = legacy_database.duplicate_groups(1)[0]
+    legacy_file = legacy_database.duplicate_file(1, 1)
+    assert legacy_group["sha256"] == "legacy-hash"
+    assert legacy_file is not None
+    assert legacy_file["size_bytes"] == 123
+    assert legacy_file["sha256"] == "legacy-hash"
 
 
 def test_duplicate_groups_persist_metadata_as_api_fields(
@@ -121,7 +204,12 @@ def test_duplicate_groups_persist_metadata_as_api_fields(
     database.initialize()
     scan = database.create_scan("2024-01-01T00:00:00+00:00")
     files = tuple(
-        scanned_file(tmp_path, f"photo-{index}.jpg", sha256="test-hash")
+        scanned_file(
+            tmp_path,
+            f"photo-{index}.jpg",
+            sha256="test-hash",
+            perceptual_hash="0123456789abcdef",
+        )
         for index in (1, 2)
     )
     result = ScanResult(
@@ -148,6 +236,68 @@ def test_duplicate_groups_persist_metadata_as_api_fields(
     assert set(cached_files) == {"photo-1.jpg", "photo-2.jpg"}
     assert cached_files["photo-1.jpg"].sha256 == "test-hash"
     assert cached_files["photo-1.jpg"].changed_ns == 1
+    assert cached_files["photo-1.jpg"].perceptual_hash == "0123456789abcdef"
+
+
+def test_similar_groups_persist_scores_and_delete_all_pair_references(
+    tmp_path: Path,
+) -> None:
+    database = Database(tmp_path / "config" / "test.sqlite3")
+    database.initialize()
+    scan = database.create_scan("2024-01-01T00:00:00+00:00")
+    first = scanned_file(
+        tmp_path,
+        "first.jpg",
+        sha256="first-hash",
+        perceptual_hash="0000000000000001",
+    )
+    second = scanned_file(
+        tmp_path,
+        "second.jpg",
+        sha256="second-hash",
+        perceptual_hash="0000000000000003",
+        size_bytes=456,
+    )
+    third = scanned_file(
+        tmp_path,
+        "third.jpg",
+        sha256="third-hash",
+        perceptual_hash="0000000000000007",
+        size_bytes=789,
+    )
+    database.complete_scan(
+        scan["id"],
+        ScanResult(
+            files_scanned=3,
+            files_hashed=3,
+            candidate_files=3,
+            duplicate_groups=(),
+            issues=(),
+            catalog_files=(first, second, third),
+            similar_groups=(
+                SimilarGroup(similarity=98.4, files=(first, second)),
+                SimilarGroup(similarity=96.9, files=(first, third)),
+            ),
+        ),
+        "2024-01-01T00:01:00+00:00",
+    )
+
+    similar_groups = database.similar_groups(scan["id"], 98)
+    assert len(similar_groups) == 1
+    assert similar_groups[0]["similarity"] == 98.4
+    assert similar_groups[0]["files"][1]["size_bytes"] == 456
+    file_id = similar_groups[0]["files"][0]["id"]
+    file_record = database.duplicate_file(scan["id"], file_id)
+    assert file_record is not None
+    assert file_record["sha256"] == "first-hash"
+    assert file_record["size_bytes"] == 123
+
+    assert database.mark_duplicate_file_deleted(
+        scan["id"],
+        file_id,
+        "2024-01-01T00:02:00+00:00",
+    )
+    assert database.similar_groups(scan["id"], 75) == []
 
 
 def test_incomplete_walk_preserves_unobserved_catalog_entries(

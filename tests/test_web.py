@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from app.main import (
     DailyScanSchedule,
@@ -39,6 +39,26 @@ def image_bytes_with_exif_metadata() -> bytes:
     Image.new("RGB", (8, 6), color=(12, 34, 56)).save(
         output, format="JPEG", exif=exif
     )
+    return output.getvalue()
+
+
+def patterned_image_bytes(
+    format: str = "PNG",
+    brightness: float = 1.0,
+    variant: bool = False,
+) -> bytes:
+    image = Image.new("RGB", (128, 96), color=(235, 230, 220))
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((10, 8, 84, 82), fill=(40, 100, 170))
+    draw.ellipse((48, 20, 116, 88), fill=(205, 65, 50))
+    draw.line((4, 90, 124, 5), fill=(35, 40, 45), width=4)
+    if variant:
+        draw.rectangle((0, 0, 20, 20), fill=(0, 0, 0))
+    if brightness != 1.0:
+        image = image.point(lambda value: int(value * brightness))
+    output = BytesIO()
+    options = {"quality": 90} if format == "JPEG" else {}
+    image.save(output, format=format, **options)
     return output.getvalue()
 
 
@@ -296,6 +316,52 @@ def test_duplicate_endpoint_returns_embedded_exif_metadata(
     assert files[0]["longitude"] == pytest.approx(45.2583333333)
 
 
+def test_similar_photo_api_filter_and_confirmed_delete(
+    tmp_path: Path,
+) -> None:
+    photo_root = tmp_path / "photos"
+    photo_root.mkdir()
+    (photo_root / "original.png").write_bytes(patterned_image_bytes())
+    (photo_root / "recompressed.jpg").write_bytes(
+        patterned_image_bytes("JPEG", brightness=0.97, variant=True)
+    )
+    app = create_test_app(tmp_path, photo_root)
+
+    with TestClient(app) as client:
+        client.post("/api/scans")
+        scan = wait_for_scan(client)
+        assert scan["status"] == "completed"
+        assert client.get(
+            f"/api/scans/{scan['id']}/duplicates"
+        ).json()["groups"] == []
+
+        similar_response = client.get(
+            f"/api/scans/{scan['id']}/similar?minimum_similarity=75"
+        )
+        assert similar_response.status_code == 200
+        groups = similar_response.json()["groups"]
+        assert len(groups) == 1
+        group = groups[0]
+        assert 75 <= group["similarity"] < 100
+
+        too_high = client.get(
+            f"/api/scans/{scan['id']}/similar"
+            f"?minimum_similarity={group['similarity'] + 0.1}"
+        )
+        assert too_high.json()["groups"] == []
+
+        file_id = group["files"][0]["id"]
+        delete_response = client.delete(
+            f"/api/scans/{scan['id']}/files/{file_id}"
+        )
+        assert delete_response.status_code == 200
+        assert client.get(
+            f"/api/scans/{scan['id']}/similar?minimum_similarity=75"
+        ).json()["groups"] == []
+
+    assert not (photo_root / group["files"][0]["path"]).exists()
+
+
 def test_incremental_scan_refreshes_added_and_removed_images(
     tmp_path: Path,
 ) -> None:
@@ -347,6 +413,9 @@ def test_home_page_has_github_repository_link_in_footer(tmp_path: Path) -> None:
     assert 'aria-label="View Random Photo Tool on GitHub"' in response.text
     assert 'width="16"' in response.text
     assert 'height="16"' in response.text
+    assert 'id="identical-filter"' in response.text
+    assert 'id="similar-filter"' in response.text
+    assert 'id="similarity-threshold"' in response.text
 
 
 def test_startup_uses_container_local_directory_when_default_mount_is_missing(

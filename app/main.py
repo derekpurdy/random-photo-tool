@@ -10,7 +10,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from fastapi import FastAPI, HTTPException, Request, status
+from fastapi import FastAPI, HTTPException, Query, Request, status
 from fastapi.responses import HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -22,7 +22,7 @@ from app.image_files import (
     resolve_scanned_image,
     verify_scanned_image,
 )
-from app.scanner import scan_directory
+from app.scanner import SIMILARITY_MINIMUM, scan_directory
 
 logger = logging.getLogger(__name__)
 BASE_DIR = Path(__file__).resolve().parent
@@ -158,12 +158,13 @@ class ScanManager:
             self.database.complete_scan(scan_id, result, _now())
             logger.info(
                 "Scan %s completed: %d files, %d hashes, %d cached hashes, "
-                "%d duplicate groups, %d issues",
+                "%d duplicate groups, %d similar pairs, %d issues",
                 scan_id,
                 result.files_scanned,
                 result.files_hashed,
                 result.files_reused,
                 len(result.duplicate_groups),
+                len(result.similar_groups),
                 len(result.issues),
             )
         except Exception as error:
@@ -301,6 +302,27 @@ def create_app(
         return {
             "scan_id": scan_id,
             "groups": database.duplicate_groups(scan_id),
+        }
+
+    @app.get("/api/scans/{scan_id}/similar")
+    async def similar_groups(
+        scan_id: int,
+        minimum_similarity: float = Query(
+            default=SIMILARITY_MINIMUM,
+            ge=SIMILARITY_MINIMUM,
+            le=100,
+        ),
+    ) -> dict[str, Any]:
+        scan = database.latest_scan()
+        if scan is None or scan["id"] != scan_id or scan["status"] != "completed":
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Scan not found.",
+            )
+        return {
+            "scan_id": scan_id,
+            "minimum_similarity": minimum_similarity,
+            "groups": database.similar_groups(scan_id, minimum_similarity),
         }
 
     @app.get("/api/scans/{scan_id}/issues")

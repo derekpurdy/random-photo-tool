@@ -7,6 +7,7 @@ import stat
 import struct
 import warnings
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,10 +16,33 @@ from xml.etree import ElementTree
 
 from defusedxml import ElementTree as SafeElementTree
 from defusedxml.common import DefusedXmlException
-from PIL import ExifTags, Image, IptcImagePlugin, UnidentifiedImageError
+from PIL import (
+    ExifTags,
+    Image,
+    ImageOps,
+    IptcImagePlugin,
+    UnidentifiedImageError,
+)
 from pillow_heif import register_heif_opener
 
 register_heif_opener()
+
+SIMILARITY_MINIMUM = 75
+_DCT_SIZE = 32
+_DCT_HASH_SIZE = 8
+_DCT_BASIS = tuple(
+    tuple(
+        (math.sqrt(1 / _DCT_SIZE) if frequency == 0 else math.sqrt(2 / _DCT_SIZE))
+        * math.cos(
+            math.pi * (2 * sample + 1) * frequency / (2 * _DCT_SIZE)
+        )
+        for sample in range(_DCT_SIZE)
+    )
+    for frequency in range(_DCT_HASH_SIZE)
+)
+_MAX_SIMILAR_DISTANCE = (
+    _DCT_HASH_SIZE**2 * (100 - SIMILARITY_MINIMUM) // 100
+)
 
 
 IMAGE_SUFFIXES = {
@@ -57,6 +81,7 @@ class ScannedFile:
     longitude: float | None
     changed_ns: int
     sha256: str | None = None
+    perceptual_hash: str | None = None
 
 
 @dataclass(frozen=True)
@@ -64,6 +89,12 @@ class DuplicateGroup:
     size_bytes: int
     sha256: str
     files: tuple[ScannedFile, ...]
+
+
+@dataclass(frozen=True)
+class SimilarGroup:
+    similarity: float
+    files: tuple[ScannedFile, ScannedFile]
 
 
 @dataclass(frozen=True)
@@ -83,6 +114,7 @@ class ScanResult:
     catalog_files: tuple[ScannedFile, ...] = ()
     observed_paths: tuple[str, ...] = ()
     walk_complete: bool = False
+    similar_groups: tuple[SimilarGroup, ...] = ()
 
 
 ProgressCallback = Callable[[str, int, int, int, int], None]
@@ -93,7 +125,7 @@ def scan_directory(
     progress: ProgressCallback | None = None,
     previous_files: Mapping[str, ScannedFile] | None = None,
 ) -> ScanResult:
-    """Find duplicate images across the recursive root by size and SHA-256."""
+    """Find identical and visually similar images across the recursive root."""
     root = root.resolve()
     if not root.is_dir():
         raise NotADirectoryError(f"Photo directory does not exist: {root}")
@@ -159,7 +191,15 @@ def scan_directory(
                 if previous_files is not None
                 else None
             )
-            if cached is not None and _matches_file_signature(cached, metadata):
+            cached_matches = (
+                cached is not None
+                and _matches_file_signature(cached, metadata)
+            )
+            if (
+                cached_matches
+                and cached is not None
+                and cached.perceptual_hash is not None
+            ):
                 scanned_file = (
                     cached
                     if cached.absolute_path == path
@@ -200,6 +240,25 @@ def scan_directory(
                                 )
                                 capture_date, keywords = None, ()
                                 latitude, longitude = None, None
+                            try:
+                                perceptual_hash = _perceptual_hash(image)
+                            except (
+                                OSError,
+                                SyntaxError,
+                                TypeError,
+                                ValueError,
+                                struct.error,
+                            ) as error:
+                                issues.append(
+                                    ScanIssue(
+                                        path=relative,
+                                        message=(
+                                            "Could not compute similarity "
+                                            f"hash: {error}"
+                                        ),
+                                    )
+                                )
+                                perceptual_hash = ""
                 except UnidentifiedImageError as error:
                     if path.suffix.lower() in IMAGE_SUFFIXES:
                         issues.append(
@@ -243,6 +302,12 @@ def scan_directory(
                     latitude=latitude,
                     longitude=longitude,
                     changed_ns=metadata.st_ctime_ns,
+                    sha256=(
+                        cached.sha256
+                        if cached_matches and cached is not None
+                        else None
+                    ),
+                    perceptual_hash=perceptual_hash,
                 )
 
             try:
@@ -321,6 +386,59 @@ def scan_directory(
         for (size, digest), files in sorted(files_by_hash.items())
         if len(files) > 1
     )
+    similar_candidates = _find_similar_pairs(files_by_path.values())
+    exact_candidate_paths = {file.path for file in candidates}
+    similar_candidate_paths = {
+        file.path
+        for first, second, _ in similar_candidates
+        for file in (first, second)
+    }
+    additional_hash_paths = similar_candidate_paths - exact_candidate_paths
+    candidate_files += len(additional_hash_paths)
+    if progress is not None and additional_hash_paths:
+        progress(
+            "hashing",
+            files_scanned,
+            files_hashed,
+            files_reused,
+            candidate_files,
+        )
+    for path in sorted(additional_hash_paths):
+        file = files_by_path[path]
+        if file.sha256 is not None:
+            files_reused += 1
+        else:
+            try:
+                digest = _hash_stable_file(file)
+            except (OSError, RuntimeError) as error:
+                issues.append(ScanIssue(path=file.path, message=str(error)))
+                files_by_path.pop(file.path, None)
+            else:
+                file = replace(file, sha256=digest)
+                files_by_path[file.path] = file
+                files_hashed += 1
+        if progress is not None:
+            progress(
+                "hashing",
+                files_scanned,
+                files_hashed,
+                files_reused,
+                candidate_files,
+            )
+
+    similar_groups = tuple(
+        SimilarGroup(
+            similarity=round(
+                (1 - distance / (_DCT_HASH_SIZE**2)) * 100,
+                1,
+            ),
+            files=(first, second),
+        )
+        for first, second, distance in _find_similar_pairs(
+            files_by_path.values()
+        )
+        if first.sha256 != second.sha256
+    )
     return ScanResult(
         files_scanned=files_scanned,
         files_hashed=files_hashed,
@@ -333,7 +451,124 @@ def scan_directory(
         ),
         observed_paths=tuple(sorted(observed_paths)),
         walk_complete=walk_complete,
+        similar_groups=similar_groups,
     )
+
+
+def _perceptual_hash(image: Image.Image) -> str:
+    grayscale = (
+        ImageOps.exif_transpose(image)
+        .convert("L")
+        .resize((_DCT_SIZE, _DCT_SIZE), Image.Resampling.LANCZOS)
+    )
+    pixels = grayscale.tobytes()
+    if max(pixels) - min(pixels) <= 2:
+        return ""
+
+    row_coefficients = [
+        [
+            math.fsum(
+                pixels[row * _DCT_SIZE + column] * _DCT_BASIS[frequency][column]
+                for column in range(_DCT_SIZE)
+            )
+            for frequency in range(_DCT_HASH_SIZE)
+        ]
+        for row in range(_DCT_SIZE)
+    ]
+    coefficients = [
+        math.fsum(
+            row_coefficients[row][horizontal]
+            * _DCT_BASIS[vertical][row]
+            for row in range(_DCT_SIZE)
+        )
+        for vertical in range(_DCT_HASH_SIZE)
+        for horizontal in range(_DCT_HASH_SIZE)
+    ]
+    median = sorted(coefficients)[len(coefficients) // 2]
+    value = 0
+    for coefficient in coefficients:
+        value = (value << 1) | (coefficient > median)
+    return f"{value:016x}"
+
+
+class _PerceptualHashTree:
+    def __init__(self) -> None:
+        self._values: list[int] = []
+        self._files: list[list[ScannedFile]] = []
+        self._children: list[dict[int, int]] = []
+
+    def add(self, value: int, file: ScannedFile) -> None:
+        if not self._values:
+            self._values.append(value)
+            self._files.append([file])
+            self._children.append({})
+            return
+
+        node_index = 0
+        while True:
+            distance = (self._values[node_index] ^ value).bit_count()
+            if distance == 0:
+                self._files[node_index].append(file)
+                return
+            child_index = self._children[node_index].get(distance)
+            if child_index is None:
+                child_index = len(self._values)
+                self._children[node_index][distance] = child_index
+                self._values.append(value)
+                self._files.append([file])
+                self._children.append({})
+                return
+            node_index = child_index
+
+    def search(
+        self,
+        value: int,
+        max_distance: int,
+    ) -> list[tuple[int, ScannedFile]]:
+        matches: list[tuple[int, ScannedFile]] = []
+        if not self._values:
+            return matches
+
+        pending = [0]
+        while pending:
+            node_index = pending.pop()
+            distance = (self._values[node_index] ^ value).bit_count()
+            if distance <= max_distance:
+                matches.extend(
+                    (distance, file) for file in self._files[node_index]
+                )
+            minimum = distance - max_distance
+            maximum = distance + max_distance
+            pending.extend(
+                child
+                for edge, child in self._children[node_index].items()
+                if minimum <= edge <= maximum
+            )
+        return matches
+
+
+def _find_similar_pairs(
+    files: Iterable[ScannedFile],
+) -> list[tuple[ScannedFile, ScannedFile, int]]:
+    tree = _PerceptualHashTree()
+    pairs: list[tuple[ScannedFile, ScannedFile, int]] = []
+    for file in sorted(files, key=lambda item: item.path):
+        if not file.perceptual_hash:
+            continue
+        value = int(file.perceptual_hash, 16)
+        for distance, previous in tree.search(
+            value,
+            _MAX_SIMILAR_DISTANCE,
+        ):
+            if (
+                file.sha256 is not None
+                and previous.sha256 is not None
+                and file.sha256 == previous.sha256
+            ):
+                continue
+            pairs.append((previous, file, distance))
+        tree.add(value, file)
+    return pairs
 
 
 def _hash_stable_file(file: ScannedFile) -> str:

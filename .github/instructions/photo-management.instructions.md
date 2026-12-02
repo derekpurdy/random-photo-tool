@@ -21,6 +21,9 @@ applyTo: 'app/**/*.py, tests/**/*.py'
 - Maintain the incremental scan catalog for all readable images. Reuse
   metadata and hashes only when device, inode, size, modification time, and
   change time match the saved file signature.
+- Cache perceptual hashes for visually similar-image matching. Similarity
+  matches are approximate; require explicit per-image confirmation for
+  deletion and verify that the selected file's SHA-256 still matches.
 - Remove unseen catalog entries only after a complete directory walk. If
   traversal or file-stat errors make the walk incomplete, preserve unseen
   entries until a later complete scan.

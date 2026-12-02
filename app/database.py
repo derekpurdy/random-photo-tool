@@ -38,7 +38,9 @@ class Database:
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     scan_id INTEGER NOT NULL REFERENCES scans(id) ON DELETE CASCADE,
                     size_bytes INTEGER NOT NULL,
-                    sha256 TEXT NOT NULL
+                    sha256 TEXT NOT NULL,
+                    match_type TEXT NOT NULL DEFAULT 'identical',
+                    similarity REAL
                 );
 
                 CREATE TABLE IF NOT EXISTS duplicate_files (
@@ -53,6 +55,8 @@ class Database:
                     image_format TEXT NOT NULL,
                     width INTEGER NOT NULL,
                     height INTEGER NOT NULL,
+                    size_bytes INTEGER NOT NULL DEFAULT 0,
+                    sha256 TEXT,
                     capture_date TEXT,
                     keywords_json TEXT NOT NULL DEFAULT '[]',
                     latitude REAL,
@@ -89,6 +93,7 @@ class Database:
                     keywords_json TEXT NOT NULL DEFAULT '[]',
                     latitude REAL,
                     longitude REAL,
+                    perceptual_hash TEXT,
                     sha256 TEXT,
                     last_seen_scan_id INTEGER NOT NULL
                         REFERENCES scans(id) ON DELETE CASCADE
@@ -105,6 +110,23 @@ class Database:
                     ADD COLUMN files_reused INTEGER NOT NULL DEFAULT 0
                     """
                 )
+            duplicate_group_columns = {
+                row["name"]
+                for row in connection.execute(
+                    "PRAGMA table_info(duplicate_groups)"
+                )
+            }
+            if "match_type" not in duplicate_group_columns:
+                connection.execute(
+                    """
+                    ALTER TABLE duplicate_groups
+                    ADD COLUMN match_type TEXT NOT NULL DEFAULT 'identical'
+                    """
+                )
+            if "similarity" not in duplicate_group_columns:
+                connection.execute(
+                    "ALTER TABLE duplicate_groups ADD COLUMN similarity REAL"
+                )
             duplicate_file_columns = {
                 row["name"]
                 for row in connection.execute(
@@ -112,6 +134,8 @@ class Database:
                 )
             }
             metadata_columns = (
+                ("size_bytes", "INTEGER NOT NULL DEFAULT 0"),
+                ("sha256", "TEXT"),
                 ("capture_date", "TEXT"),
                 ("keywords_json", "TEXT NOT NULL DEFAULT '[]'"),
                 ("latitude", "REAL"),
@@ -122,6 +146,16 @@ class Database:
                     connection.execute(
                         f"ALTER TABLE duplicate_files ADD COLUMN {name} {column_type}"
                     )
+            catalog_columns = {
+                row["name"]
+                for row in connection.execute(
+                    "PRAGMA table_info(photo_file_catalog)"
+                )
+            }
+            if "perceptual_hash" not in catalog_columns:
+                connection.execute(
+                    "ALTER TABLE photo_file_catalog ADD COLUMN perceptual_hash TEXT"
+                )
 
     def update_photo_root_identity(
         self,
@@ -214,6 +248,7 @@ class Database:
                 keywords=tuple(json.loads(row["keywords_json"])),
                 latitude=row["latitude"],
                 longitude=row["longitude"],
+                perceptual_hash=row["perceptual_hash"],
                 changed_ns=row["changed_ns"],
                 sha256=row["sha256"],
             )
@@ -262,9 +297,10 @@ class Database:
                 INSERT INTO photo_file_catalog (
                     path, size_bytes, modified_at, modified_ns, changed_ns,
                     device, inode, image_format, width, height, capture_date,
-                    keywords_json, latitude, longitude, sha256, last_seen_scan_id
+                    keywords_json, latitude, longitude, perceptual_hash, sha256,
+                    last_seen_scan_id
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(path) DO UPDATE SET
                     size_bytes = excluded.size_bytes,
                     modified_at = excluded.modified_at,
@@ -279,6 +315,7 @@ class Database:
                     keywords_json = excluded.keywords_json,
                     latitude = excluded.latitude,
                     longitude = excluded.longitude,
+                    perceptual_hash = excluded.perceptual_hash,
                     sha256 = excluded.sha256,
                     last_seen_scan_id = excluded.last_seen_scan_id
                 """,
@@ -298,6 +335,7 @@ class Database:
                         json.dumps(file.keywords, ensure_ascii=False),
                         file.latitude,
                         file.longitude,
+                        file.perceptual_hash,
                         file.sha256,
                         scan_id,
                     )
@@ -333,8 +371,10 @@ class Database:
             for group in result.duplicate_groups:
                 cursor = connection.execute(
                     """
-                    INSERT INTO duplicate_groups (scan_id, size_bytes, sha256)
-                    VALUES (?, ?, ?)
+                    INSERT INTO duplicate_groups (
+                        scan_id, size_bytes, sha256, match_type
+                    )
+                    VALUES (?, ?, ?, 'identical')
                     """,
                     (scan_id, group.size_bytes, group.sha256),
                 )
@@ -342,10 +382,10 @@ class Database:
                     """
                     INSERT INTO duplicate_files (
                         group_id, path, modified_at, modified_ns, device, inode,
-                        image_format, width, height, capture_date, keywords_json,
-                        latitude, longitude
+                        image_format, width, height, size_bytes, sha256,
+                        capture_date, keywords_json, latitude, longitude
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     [
                         (
@@ -358,6 +398,49 @@ class Database:
                             file.image_format,
                             file.width,
                             file.height,
+                            file.size_bytes,
+                            file.sha256,
+                            file.capture_date,
+                            json.dumps(file.keywords, ensure_ascii=False),
+                            file.latitude,
+                            file.longitude,
+                        )
+                        for file in group.files
+                    ],
+                )
+
+            for group in result.similar_groups:
+                cursor = connection.execute(
+                    """
+                    INSERT INTO duplicate_groups (
+                        scan_id, size_bytes, sha256, match_type, similarity
+                    )
+                    VALUES (?, 0, '', 'similar', ?)
+                    """,
+                    (scan_id, group.similarity),
+                )
+                connection.executemany(
+                    """
+                    INSERT INTO duplicate_files (
+                        group_id, path, modified_at, modified_ns, device, inode,
+                        image_format, width, height, size_bytes, sha256,
+                        capture_date, keywords_json, latitude, longitude
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    [
+                        (
+                            cursor.lastrowid,
+                            file.path,
+                            file.modified_at,
+                            file.modified_ns,
+                            file.device,
+                            file.inode,
+                            file.image_format,
+                            file.width,
+                            file.height,
+                            file.size_bytes,
+                            file.sha256,
                             file.capture_date,
                             json.dumps(file.keywords, ensure_ascii=False),
                             file.latitude,
@@ -430,7 +513,8 @@ class Database:
                 SELECT groups.id, groups.size_bytes, groups.sha256
                 FROM duplicate_groups AS groups
                 JOIN duplicate_files AS files ON files.group_id = groups.id
-                WHERE groups.scan_id = ? AND files.deleted_at IS NULL
+                WHERE groups.scan_id = ? AND groups.match_type = 'identical'
+                    AND files.deleted_at IS NULL
                 GROUP BY groups.id
                 HAVING COUNT(files.id) >= 2
                 ORDER BY groups.size_bytes, groups.sha256
@@ -443,6 +527,7 @@ class Database:
                     """
                     SELECT files.id, files.path, files.modified_at,
                         files.image_format, files.width, files.height,
+                        files.size_bytes,
                         files.capture_date, files.keywords_json,
                         files.latitude, files.longitude,
                         groups.size_bytes
@@ -469,11 +554,61 @@ class Database:
                 )
         return results
 
+    def similar_groups(
+        self,
+        scan_id: int,
+        minimum_similarity: float,
+    ) -> list[dict[str, Any]]:
+        with self._connect() as connection:
+            groups = connection.execute(
+                """
+                SELECT groups.id, groups.similarity
+                FROM duplicate_groups AS groups
+                JOIN duplicate_files AS files ON files.group_id = groups.id
+                WHERE groups.scan_id = ? AND groups.match_type = 'similar'
+                    AND groups.similarity >= ? AND files.deleted_at IS NULL
+                GROUP BY groups.id
+                HAVING COUNT(files.id) >= 2
+                ORDER BY groups.similarity DESC, groups.id
+                """,
+                (scan_id, minimum_similarity),
+            ).fetchall()
+            results: list[dict[str, Any]] = []
+            for group in groups:
+                files = connection.execute(
+                    """
+                    SELECT files.id, files.path, files.size_bytes,
+                        files.modified_at, files.image_format, files.width,
+                        files.height, files.capture_date, files.keywords_json,
+                        files.latitude, files.longitude
+                    FROM duplicate_files AS files
+                    WHERE files.group_id = ? AND files.deleted_at IS NULL
+                    ORDER BY files.path
+                    """,
+                    (group["id"],),
+                ).fetchall()
+                file_results = []
+                for file in files:
+                    file_result = dict(file)
+                    file_result["keywords"] = json.loads(
+                        file_result.pop("keywords_json")
+                    )
+                    file_results.append(file_result)
+                results.append(
+                    {
+                        "similarity": group["similarity"],
+                        "files": file_results,
+                    }
+                )
+        return results
+
     def duplicate_file(self, scan_id: int, file_id: int) -> dict[str, Any] | None:
         with self._connect() as connection:
             row = connection.execute(
                 """
-                SELECT files.*, groups.scan_id, groups.size_bytes, groups.sha256
+                SELECT files.*, groups.scan_id, groups.match_type,
+                    groups.size_bytes AS group_size_bytes,
+                    groups.sha256 AS group_sha256
                 FROM duplicate_files AS files
                 JOIN duplicate_groups AS groups ON groups.id = files.group_id
                 JOIN scans ON scans.id = groups.scan_id
@@ -490,7 +625,13 @@ class Database:
                 """,
                 (scan_id, file_id),
             ).fetchone()
-        return dict(row) if row is not None else None
+        if row is None:
+            return None
+        record = dict(row)
+        if record["match_type"] != "similar":
+            record["size_bytes"] = record["group_size_bytes"]
+        record["sha256"] = record["sha256"] or record["group_sha256"]
+        return record
 
     def mark_duplicate_file_deleted(
         self,
@@ -499,19 +640,31 @@ class Database:
         deleted_at: str,
     ) -> bool:
         with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT files.path
+                FROM duplicate_files AS files
+                JOIN duplicate_groups AS groups ON groups.id = files.group_id
+                WHERE files.id = ? AND groups.scan_id = ?
+                    AND files.deleted_at IS NULL
+                """,
+                (file_id, scan_id),
+            ).fetchone()
+            if row is None:
+                return False
             cursor = connection.execute(
                 """
                 UPDATE duplicate_files
                 SET deleted_at = ?
-                WHERE id = ?
+                WHERE path = ?
                     AND deleted_at IS NULL
                     AND group_id IN (
                         SELECT id FROM duplicate_groups WHERE scan_id = ?
                     )
                 """,
-                (deleted_at, file_id, scan_id),
+                (deleted_at, row["path"], scan_id),
             )
-            if cursor.rowcount != 1:
+            if cursor.rowcount == 0:
                 return False
 
             counts = connection.execute(
@@ -523,7 +676,9 @@ class Database:
                     FROM duplicate_groups AS groups
                     JOIN duplicate_files AS files
                         ON files.group_id = groups.id
-                    WHERE groups.scan_id = ? AND files.deleted_at IS NULL
+                    WHERE groups.scan_id = ?
+                        AND groups.match_type = 'identical'
+                        AND files.deleted_at IS NULL
                     GROUP BY groups.id
                     HAVING COUNT(files.id) >= 2
                 )
