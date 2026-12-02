@@ -102,6 +102,24 @@ def test_finds_identical_images_in_different_directories(tmp_path: Path) -> None
     assert result.duplicate_groups[0].files[0].height == 3
 
 
+def test_emits_partial_duplicate_results_during_scan(tmp_path: Path) -> None:
+    content = image_bytes((20, 40, 60))
+    (tmp_path / "one.png").write_bytes(content)
+    (tmp_path / "two.png").write_bytes(content)
+    partial_results = []
+
+    result = scan_directory(
+        tmp_path,
+        partial_results=lambda groups, similar: partial_results.append(
+            (groups, similar)
+        ),
+    )
+
+    assert partial_results
+    assert len(partial_results[-1][0]) == 1
+    assert len(result.duplicate_groups) == 1
+
+
 def test_finds_similar_images_and_reports_percentage(
     tmp_path: Path,
 ) -> None:
@@ -110,10 +128,17 @@ def test_finds_similar_images_and_reports_percentage(
         patterned_image_bytes("JPEG", brightness=0.97, variant=True)
     )
 
-    result = scan_directory(tmp_path)
+    partial_results = []
+    result = scan_directory(
+        tmp_path,
+        partial_results=lambda groups, similar: partial_results.append(
+            (groups, similar)
+        ),
+    )
 
     assert result.duplicate_groups == ()
     assert len(result.similar_groups) == 1
+    assert any(snapshot[1] for snapshot in partial_results)
     group = result.similar_groups[0]
     assert 75 <= group.similarity < 100
     assert {file.path for file in group.files} == {

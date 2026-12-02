@@ -126,4 +126,8 @@ def _matches_scan_metadata(
         and metadata.st_ino == record["inode"]
         and metadata.st_size == record["size_bytes"]
         and metadata.st_mtime_ns == record["modified_ns"]
+        and (
+            "changed_ns" not in record
+            or metadata.st_ctime_ns == record["changed_ns"]
+        )
     )

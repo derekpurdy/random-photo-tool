@@ -8,6 +8,7 @@
 
 ### Added
 
+- Stream live identical and similar-photo results with previews during scans.
 - Show EXIF capture dates, embedded keywords, and GPS coordinates on
   duplicate comparison cards.
 - Reuse cached image metadata and hashes for unchanged files during rescans.

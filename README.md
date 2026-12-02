@@ -30,6 +30,8 @@ support enabled through `pillow-heif`.
 - Explicitly confirmed removal of a selected duplicate image
 - Explicitly confirmed removal of a selected image from a similar pair
 - Progress, scan summaries, and warnings for unreadable or changing files
+- Live identical and similar-match previews while a scan is running; deletion
+  remains available only after the scan completes
 - SQLite-backed scan status and results stored in the local `config/` directory
 - Container-local `/data/photos` fallback when the default photo mount is
   absent
@@ -78,7 +80,8 @@ Compose maps `PUID` and `PGID` to the Docker build arguments `APP_UID` and
 `APP_GID`, respectively.
 
 The app scans on startup by default. Click **Scan photos** to run another
-scan. Set `SCAN_ON_STARTUP=false` in `.env` to disable the startup scan.
+scan. Matching images appear in the results as they are found. Set
+`SCAN_ON_STARTUP=false` in `.env` to disable the startup scan.
 Scan data is stored in `config/random-photo-tool.sqlite3`.
 
 Comparison cards show an image's capture date from EXIF, embedded keywords
@@ -172,6 +175,10 @@ docker pull ghcr.io/derekpurdy/random-photo-tool:latest
 - `POST /api/scans` starts a scan, or returns `409` if one is already running.
 - `GET /api/scans/{scan_id}/duplicates` returns duplicate groups and per-file
   capture dates, embedded keywords, and GPS coordinates when available.
+- `GET /api/scans/{scan_id}/live` returns partial duplicate and similar groups
+  while the scan is running.
+- `GET /api/scans/{scan_id}/live/files/preview?path={relative_path}` serves a
+  preview only when that path belongs to a current live match.
 - `GET /api/scans/{scan_id}/issues` returns paths that could not be checked.
 - `GET /api/scans/{scan_id}/files/{file_id}/preview` serves a generated preview
   for an image in a duplicate group.

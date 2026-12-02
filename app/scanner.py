@@ -7,7 +7,6 @@ import stat
 import struct
 import warnings
 from collections import defaultdict
-from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -118,12 +117,17 @@ class ScanResult:
 
 
 ProgressCallback = Callable[[str, int, int, int, int], None]
+PartialResultsCallback = Callable[
+    [tuple[DuplicateGroup, ...], tuple[SimilarGroup, ...]],
+    None,
+]
 
 
 def scan_directory(
     root: Path,
     progress: ProgressCallback | None = None,
     previous_files: Mapping[str, ScannedFile] | None = None,
+    partial_results: PartialResultsCallback | None = None,
 ) -> ScanResult:
     """Find identical and visually similar images across the recursive root."""
     root = root.resolve()
@@ -131,10 +135,23 @@ def scan_directory(
         raise NotADirectoryError(f"Photo directory does not exist: {root}")
 
     issues: list[ScanIssue] = []
-    files_by_size: dict[int, list[ScannedFile]] = defaultdict(list)
     files_by_path: dict[str, ScannedFile] = {}
     observed_paths: set[str] = set()
     files_scanned = 0
+    files_hashed = 0
+    files_reused = 0
+    hashed_paths: set[str] = set()
+    reused_paths: set[str] = set()
+    perceptual_tree = _PerceptualHashTree()
+    similar_pairs: dict[
+        tuple[str, str],
+        tuple[str, str, int],
+    ] = {}
+    live_similar_groups: dict[tuple[str, str], SimilarGroup] = {}
+    live_identical_files: dict[
+        tuple[int, str],
+        dict[str, ScannedFile],
+    ] = defaultdict(dict)
     walk_complete = True
 
     def relative_path(path: str | os.PathLike[str]) -> str:
@@ -152,6 +169,65 @@ def scan_directory(
                 message=error.strerror or str(error),
             )
         )
+
+    def hash_for_live_match(file: ScannedFile) -> ScannedFile | None:
+        nonlocal files_hashed, files_reused
+        current = files_by_path.get(file.path)
+        if current is None:
+            return None
+        if current.sha256 is not None:
+            if (
+                current.path not in hashed_paths
+                and current.path not in reused_paths
+            ):
+                files_reused += 1
+                reused_paths.add(current.path)
+            return current
+        try:
+            digest = _hash_stable_file(current)
+        except (OSError, RuntimeError) as error:
+            issues.append(ScanIssue(path=current.path, message=str(error)))
+            files_by_path.pop(current.path, None)
+            for key, group in tuple(live_similar_groups.items()):
+                if current.path in {item.path for item in group.files}:
+                    del live_similar_groups[key]
+                    similar_pairs.pop(key, None)
+            for key, files in tuple(live_identical_files.items()):
+                files.pop(current.path, None)
+                if len(files) < 2:
+                    del live_identical_files[key]
+            return None
+        current = replace(current, sha256=digest)
+        files_by_path[current.path] = current
+        files_hashed += 1
+        hashed_paths.add(current.path)
+        return current
+
+    def emit_partial_results() -> None:
+        if partial_results is None:
+            return
+        identical = tuple(
+            DuplicateGroup(
+                size_bytes=size,
+                sha256=digest,
+                files=tuple(
+                    sorted(files.values(), key=lambda file: file.path)
+                ),
+            )
+            for (size, digest), files in sorted(live_identical_files.items())
+            if len(files) > 1
+        )
+        similar = tuple(
+            sorted(
+                live_similar_groups.values(),
+                key=lambda group: (
+                    -group.similarity,
+                    group.files[0].path,
+                    group.files[1].path,
+                ),
+            )
+        )
+        partial_results(identical, similar)
 
     for current_dir, directories, filenames in os.walk(
         root,
@@ -331,11 +407,58 @@ def scan_directory(
                 continue
 
             files_scanned += 1
-            files_by_size[scanned_file.size_bytes].append(scanned_file)
             files_by_path[relative] = scanned_file
+            if scanned_file.perceptual_hash:
+                hash_value = int(scanned_file.perceptual_hash, 16)
+                live_match_found = False
+                for distance, previous in perceptual_tree.search(
+                    hash_value,
+                    _MAX_SIMILAR_DISTANCE,
+                ):
+                    previous_file = hash_for_live_match(previous)
+                    current_file = hash_for_live_match(scanned_file)
+                    if previous_file is None or current_file is None:
+                        continue
+                    if previous_file.sha256 == current_file.sha256:
+                        key = (current_file.size_bytes, current_file.sha256)
+                        live_identical_files[key][previous_file.path] = previous_file
+                        live_identical_files[key][current_file.path] = current_file
+                    else:
+                        first, second = sorted(
+                            (previous_file, current_file),
+                            key=lambda file: file.path,
+                        )
+                        key = (first.path, second.path)
+                        similar_pairs[key] = (
+                            first.path,
+                            second.path,
+                            distance,
+                        )
+                        live_similar_groups[key] = SimilarGroup(
+                            similarity=round(
+                                (1 - distance / (_DCT_HASH_SIZE**2)) * 100,
+                                1,
+                            ),
+                            files=(first, second),
+                        )
+                    live_match_found = True
+                current_file = files_by_path.get(relative)
+                if current_file is not None:
+                    perceptual_tree.add(hash_value, current_file)
+                if live_match_found:
+                    emit_partial_results()
             if progress is not None and files_scanned % 100 == 0:
-                progress("indexing", files_scanned, 0, 0, 0)
+                progress(
+                    "indexing",
+                    files_scanned,
+                    files_hashed,
+                    files_reused,
+                    len(hashed_paths | reused_paths),
+                )
 
+    files_by_size: dict[int, list[ScannedFile]] = defaultdict(list)
+    for file in files_by_path.values():
+        files_by_size[file.size_bytes].append(file)
     candidates = [
         file
         for same_size_files in files_by_size.values()
@@ -343,18 +466,25 @@ def scan_directory(
         for file in same_size_files
     ]
     candidates.sort(key=lambda file: file.path)
-    candidate_files = len(candidates)
-    files_hashed = 0
-    files_reused = 0
+    candidate_paths = {file.path for file in candidates}
+    candidate_files = len(candidate_paths | hashed_paths | reused_paths)
     files_by_hash: dict[tuple[int, str], list[ScannedFile]] = defaultdict(list)
 
     if progress is not None:
-        progress("hashing", files_scanned, 0, 0, candidate_files)
+        progress(
+            "hashing",
+            files_scanned,
+            files_hashed,
+            files_reused,
+            candidate_files,
+        )
 
     for file in candidates:
         if file.sha256 is not None:
             digest = file.sha256
-            files_reused += 1
+            if file.path not in hashed_paths and file.path not in reused_paths:
+                files_reused += 1
+                reused_paths.add(file.path)
         else:
             try:
                 digest = _hash_stable_file(file)
@@ -366,8 +496,16 @@ def scan_directory(
             if digest is not None:
                 file = replace(file, sha256=digest)
                 files_by_path[file.path] = file
+                hashed_paths.add(file.path)
         if digest is not None:
             files_by_hash[(file.size_bytes, digest)].append(file)
+            if partial_results is not None and len(
+                files_by_hash[(file.size_bytes, digest)]
+            ) > 1:
+                partial_results(
+                    _duplicate_groups_from_hashes(files_by_hash),
+                    tuple(live_similar_groups.values()),
+                )
         if progress is not None:
             progress(
                 "hashing",
@@ -377,68 +515,27 @@ def scan_directory(
                 candidate_files,
             )
 
-    duplicate_groups = tuple(
-        DuplicateGroup(
-            size_bytes=size,
-            sha256=digest,
-            files=tuple(sorted(files, key=lambda file: file.path)),
-        )
-        for (size, digest), files in sorted(files_by_hash.items())
-        if len(files) > 1
-    )
-    similar_candidates = _find_similar_pairs(files_by_path.values())
-    exact_candidate_paths = {file.path for file in candidates}
-    similar_candidate_paths = {
-        file.path
-        for first, second, _ in similar_candidates
-        for file in (first, second)
-    }
-    additional_hash_paths = similar_candidate_paths - exact_candidate_paths
-    candidate_files += len(additional_hash_paths)
-    if progress is not None and additional_hash_paths:
-        progress(
-            "hashing",
-            files_scanned,
-            files_hashed,
-            files_reused,
-            candidate_files,
-        )
-    for path in sorted(additional_hash_paths):
-        file = files_by_path[path]
-        if file.sha256 is not None:
-            files_reused += 1
-        else:
-            try:
-                digest = _hash_stable_file(file)
-            except (OSError, RuntimeError) as error:
-                issues.append(ScanIssue(path=file.path, message=str(error)))
-                files_by_path.pop(file.path, None)
-            else:
-                file = replace(file, sha256=digest)
-                files_by_path[file.path] = file
-                files_hashed += 1
-        if progress is not None:
-            progress(
-                "hashing",
-                files_scanned,
-                files_hashed,
-                files_reused,
-                candidate_files,
-            )
-
+    duplicate_groups = _duplicate_groups_from_hashes(files_by_hash)
     similar_groups = tuple(
-        SimilarGroup(
-            similarity=round(
-                (1 - distance / (_DCT_HASH_SIZE**2)) * 100,
-                1,
+        group
+        for first_path, second_path, distance in similar_pairs.values()
+        if (first := files_by_path.get(first_path)) is not None
+        and (second := files_by_path.get(second_path)) is not None
+        and first.sha256 is not None
+        and second.sha256 is not None
+        and first.sha256 != second.sha256
+        for group in (
+            SimilarGroup(
+                similarity=round(
+                    (1 - distance / (_DCT_HASH_SIZE**2)) * 100,
+                    1,
+                ),
+                files=(first, second),
             ),
-            files=(first, second),
         )
-        for first, second, distance in _find_similar_pairs(
-            files_by_path.values()
-        )
-        if first.sha256 != second.sha256
     )
+    if partial_results is not None:
+        partial_results(duplicate_groups, similar_groups)
     return ScanResult(
         files_scanned=files_scanned,
         files_hashed=files_hashed,
@@ -547,28 +644,18 @@ class _PerceptualHashTree:
         return matches
 
 
-def _find_similar_pairs(
-    files: Iterable[ScannedFile],
-) -> list[tuple[ScannedFile, ScannedFile, int]]:
-    tree = _PerceptualHashTree()
-    pairs: list[tuple[ScannedFile, ScannedFile, int]] = []
-    for file in sorted(files, key=lambda item: item.path):
-        if not file.perceptual_hash:
-            continue
-        value = int(file.perceptual_hash, 16)
-        for distance, previous in tree.search(
-            value,
-            _MAX_SIMILAR_DISTANCE,
-        ):
-            if (
-                file.sha256 is not None
-                and previous.sha256 is not None
-                and file.sha256 == previous.sha256
-            ):
-                continue
-            pairs.append((previous, file, distance))
-        tree.add(value, file)
-    return pairs
+def _duplicate_groups_from_hashes(
+    files_by_hash: Mapping[tuple[int, str], list[ScannedFile]],
+) -> tuple[DuplicateGroup, ...]:
+    return tuple(
+        DuplicateGroup(
+            size_bytes=size,
+            sha256=digest,
+            files=tuple(sorted(files, key=lambda file: file.path)),
+        )
+        for (size, digest), files in sorted(files_by_hash.items())
+        if len(files) > 1
+    )
 
 
 def _hash_stable_file(file: ScannedFile) -> str:

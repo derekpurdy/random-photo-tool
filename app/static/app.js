@@ -93,7 +93,7 @@ function makeKeywordDetail(keywords) {
   return wrapper;
 }
 
-function renderGroups(groups, scanId, isSimilar = false) {
+function renderGroups(groups, scanId, isSimilar = false, isLive = false) {
   results.replaceChildren();
   resultCount.textContent = `${groups.length} ${
     groups.length === 1 ? "set" : "sets"
@@ -107,13 +107,17 @@ function renderGroups(groups, scanId, isSimilar = false) {
     icon.setAttribute("aria-hidden", "true");
     icon.textContent = "✓";
     const heading = document.createElement("h3");
-    heading.textContent = isSimilar
-      ? "No similar photos found"
-      : "Your images are unique";
+    heading.textContent = isLive
+      ? "No matches yet"
+      : isSimilar
+        ? "No similar photos found"
+        : "Your images are unique";
     const message = document.createElement("p");
-    message.textContent = isSimilar
-      ? `No visual matches meet the ${similarityThreshold.value}% threshold.`
-      : "No identical images were found. Non-image files are not shown.";
+    message.textContent = isLive
+      ? "Matching images will appear here as the scan progresses."
+      : isSimilar
+        ? `No visual matches meet the ${similarityThreshold.value}% threshold.`
+        : "No identical images were found. Non-image files are not shown.";
     empty.append(icon, heading, message);
     results.append(empty);
     return;
@@ -160,7 +164,9 @@ function renderGroups(groups, scanId, isSimilar = false) {
       const imageFrame = document.createElement("div");
       imageFrame.className = "image-frame";
       const image = document.createElement("img");
-      image.src = `/api/scans/${scanId}/files/${file.id}/preview`;
+      image.src = isLive
+        ? `/api/scans/${scanId}/live/files/preview?path=${encodeURIComponent(file.path)}`
+        : `/api/scans/${scanId}/files/${file.id}/preview`;
       image.alt = `Preview of ${file.path}`;
       image.loading = "lazy";
       image.addEventListener("error", () => {
@@ -198,18 +204,21 @@ function renderGroups(groups, scanId, isSimilar = false) {
         ),
       );
 
-      const deleteButton = document.createElement("button");
-      deleteButton.className = "delete-button";
-      deleteButton.type = "button";
-      deleteButton.textContent = "Delete this copy";
-      deleteButton.dataset.fileId = file.id;
-      deleteButton.dataset.filePath = file.path;
-      deleteButton.dataset.matchType = isSimilar ? "similar" : "identical";
-      if (isSimilar) {
-        deleteButton.dataset.similarity = group.similarity.toFixed(1);
-        deleteButton.textContent = "Delete this image";
+      if (!isLive) {
+        const deleteButton = document.createElement("button");
+        deleteButton.className = "delete-button";
+        deleteButton.type = "button";
+        deleteButton.textContent = "Delete this copy";
+        deleteButton.dataset.fileId = file.id;
+        deleteButton.dataset.filePath = file.path;
+        deleteButton.dataset.matchType = isSimilar ? "similar" : "identical";
+        if (isSimilar) {
+          deleteButton.dataset.similarity = group.similarity.toFixed(1);
+          deleteButton.textContent = "Delete this image";
+        }
+        fileCard.append(deleteButton);
       }
-      fileCard.append(imageFrame, fileInfo, details, deleteButton);
+      fileCard.prepend(imageFrame, fileInfo, details);
       imageGrid.append(fileCard);
     }
     card.append(imageGrid);
@@ -233,14 +242,13 @@ function renderSelectedGroups() {
   resultsTitle.textContent = isSimilar
     ? "Similar images"
     : "Identical images";
-  if (!displayedScanId || statusIndicator.dataset.status === "running") {
-    return;
-  }
+  if (!displayedScanId) return;
+  const isLive = statusIndicator.dataset.status === "running";
   const threshold = Number(similarityThreshold.value);
   const groups = isSimilar
     ? similarGroups.filter((group) => group.similarity >= threshold)
     : identicalGroups;
-  renderGroups(groups, displayedScanId, isSimilar);
+  renderGroups(groups, displayedScanId, isSimilar, isLive);
 }
 
 function selectMatchType(matchType) {
@@ -285,6 +293,22 @@ async function loadDetails(scan) {
   }
 }
 
+async function loadLiveResults(scan) {
+  const response = await fetch(`/api/scans/${scan.id}/live`);
+  if (response.status === 404) return;
+  if (!response.ok) throw new Error("Could not load live scan results.");
+  const data = await response.json();
+  if (
+    scan.id !== displayedScanId
+    || statusIndicator.dataset.status !== "running"
+  ) {
+    return;
+  }
+  identicalGroups = data.groups;
+  similarGroups = data.similar_groups;
+  renderSelectedGroups();
+}
+
 async function refreshStatus() {
   const response = await fetch("/api/scans/latest");
   if (!response.ok) throw new Error("Could not load scan status.");
@@ -320,13 +344,8 @@ async function refreshStatus() {
         : `Compared ${comparedCount.toLocaleString()} of ${candidateCount.toLocaleString()} possible matches; ` +
           `reused ${scan.files_reused.toLocaleString()} cached hashes.`;
     setStatus("running", phase);
-    results.replaceChildren();
-    resultCount.textContent = "Scanning";
+    await loadLiveResults(scan);
     issuesSection.hidden = true;
-    const scanning = document.createElement("div");
-    scanning.className = "empty-state";
-    scanning.textContent = "Results will appear when the scan is complete.";
-    results.append(scanning);
   } else if (scan.status === "completed") {
     setStatus(
       "completed",

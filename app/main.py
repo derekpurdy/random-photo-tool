@@ -22,7 +22,13 @@ from app.image_files import (
     resolve_scanned_image,
     verify_scanned_image,
 )
-from app.scanner import SIMILARITY_MINIMUM, scan_directory
+from app.scanner import (
+    SIMILARITY_MINIMUM,
+    DuplicateGroup,
+    ScannedFile,
+    SimilarGroup,
+    scan_directory,
+)
 
 logger = logging.getLogger(__name__)
 BASE_DIR = Path(__file__).resolve().parent
@@ -32,6 +38,21 @@ CONTAINER_LOCAL_PHOTO_ROOT = Path("/data/photos")
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _live_file_payload(file: ScannedFile) -> dict[str, Any]:
+    return {
+        "path": file.path,
+        "modified_at": file.modified_at,
+        "image_format": file.image_format,
+        "width": file.width,
+        "height": file.height,
+        "size_bytes": file.size_bytes,
+        "capture_date": file.capture_date,
+        "keywords": list(file.keywords),
+        "latitude": file.latitude,
+        "longitude": file.longitude,
+    }
 
 
 def _environment_flag(name: str, default: bool) -> bool:
@@ -119,6 +140,10 @@ class ScanManager:
         self.database = database
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
+        self._results_lock = threading.Lock()
+        self._live_scan_id: int | None = None
+        self._live_duplicate_groups: tuple[DuplicateGroup, ...] = ()
+        self._live_similar_groups: tuple[SimilarGroup, ...] = ()
 
     def start_scan(self) -> dict[str, Any]:
         with self._lock:
@@ -126,6 +151,10 @@ class ScanManager:
                 raise ScanAlreadyRunningError
 
             scan = self.database.create_scan(_now())
+            with self._results_lock:
+                self._live_scan_id = scan["id"]
+                self._live_duplicate_groups = ()
+                self._live_similar_groups = ()
             thread = threading.Thread(
                 target=self._run_scan,
                 args=(scan["id"],),
@@ -135,6 +164,50 @@ class ScanManager:
             self._thread = thread
             thread.start()
             return scan
+
+    def live_results(
+        self,
+        scan_id: int,
+    ) -> tuple[tuple[DuplicateGroup, ...], tuple[SimilarGroup, ...]] | None:
+        with self._results_lock:
+            if self._live_scan_id != scan_id:
+                return None
+            return self._live_duplicate_groups, self._live_similar_groups
+
+    def live_file(self, scan_id: int, relative_path: str) -> ScannedFile | None:
+        with self._results_lock:
+            if self._live_scan_id != scan_id:
+                return None
+            files = (
+                file
+                for group in (
+                    *self._live_duplicate_groups,
+                    *self._live_similar_groups,
+                )
+                for file in group.files
+            )
+            return next(
+                (file for file in files if file.path == relative_path),
+                None,
+            )
+
+    def _update_live_results(
+        self,
+        scan_id: int,
+        duplicate_groups: tuple[DuplicateGroup, ...],
+        similar_groups: tuple[SimilarGroup, ...],
+    ) -> None:
+        with self._results_lock:
+            if self._live_scan_id == scan_id:
+                self._live_duplicate_groups = duplicate_groups
+                self._live_similar_groups = similar_groups
+
+    def _clear_live_results(self, scan_id: int) -> None:
+        with self._results_lock:
+            if self._live_scan_id == scan_id:
+                self._live_scan_id = None
+                self._live_duplicate_groups = ()
+                self._live_similar_groups = ()
 
     def run_when_idle(self, action: Callable[[], dict[str, Any]]) -> dict[str, Any]:
         with self._lock:
@@ -153,9 +226,17 @@ class ScanManager:
                     )
                 ),
                 previous_files=previous_files,
+                partial_results=lambda duplicate_groups, similar_groups: (
+                    self._update_live_results(
+                        scan_id,
+                        duplicate_groups,
+                        similar_groups,
+                    )
+                ),
             )
             del previous_files
             self.database.complete_scan(scan_id, result, _now())
+            self._clear_live_results(scan_id)
             logger.info(
                 "Scan %s completed: %d files, %d hashes, %d cached hashes, "
                 "%d duplicate groups, %d similar pairs, %d issues",
@@ -170,6 +251,7 @@ class ScanManager:
         except Exception as error:
             logger.exception("Scan %s failed", scan_id)
             self.database.fail_scan(scan_id, _now(), str(error))
+            self._clear_live_results(scan_id)
 
 
 def create_app(
@@ -303,6 +385,82 @@ def create_app(
             "scan_id": scan_id,
             "groups": database.duplicate_groups(scan_id),
         }
+
+    @app.get("/api/scans/{scan_id}/live")
+    async def live_results(scan_id: int) -> dict[str, Any]:
+        scan = database.latest_scan()
+        if scan is None or scan["id"] != scan_id or scan["status"] != "running":
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Running scan not found.",
+            )
+        snapshot = scan_manager.live_results(scan_id)
+        duplicate_groups, similar_groups = snapshot or ((), ())
+        return {
+            "scan_id": scan_id,
+            "groups": [
+                {
+                    "size_bytes": group.size_bytes,
+                    "sha256": group.sha256,
+                    "files": [_live_file_payload(file) for file in group.files],
+                }
+                for group in duplicate_groups
+            ],
+            "similar_groups": [
+                {
+                    "similarity": group.similarity,
+                    "files": [_live_file_payload(file) for file in group.files],
+                }
+                for group in similar_groups
+            ],
+        }
+
+    @app.get("/api/scans/{scan_id}/live/files/preview")
+    async def live_image_preview(
+        scan_id: int,
+        path: str = Query(...),
+    ) -> Response:
+        scan = database.latest_scan()
+        if scan is None or scan["id"] != scan_id or scan["status"] != "running":
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Running scan not found.",
+            )
+        file = scan_manager.live_file(scan_id, path)
+        if file is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Image is not part of the current live matches.",
+            )
+        try:
+            image_path = resolve_scanned_image(configured_photo_root, file.path)
+            verify_scanned_image(
+                image_path,
+                {
+                    "device": file.device,
+                    "inode": file.inode,
+                    "size_bytes": file.size_bytes,
+                    "modified_ns": file.modified_ns,
+                    "changed_ns": file.changed_ns,
+                },
+                verify_hash=False,
+            )
+            preview = make_preview(image_path)
+        except ScannedFileChangedError as error:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=str(error),
+            ) from error
+        except OSError as error:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Could not create image preview: {error.strerror or error}",
+            ) from error
+        return Response(
+            content=preview,
+            media_type="image/jpeg",
+            headers={"Cache-Control": "no-store"},
+        )
 
     @app.get("/api/scans/{scan_id}/similar")
     async def similar_groups(
