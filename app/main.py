@@ -46,10 +46,10 @@ def _parse_daily_scan_time(value: str) -> time:
         parsed = datetime.strptime(value, "%H:%M").time()
     except ValueError as error:
         raise ValueError(
-            "DAILY_SCAN_TIME must use 24-hour HH:MM format."
+            "AUTO_SCAN_TIME must use 24-hour HH:MM format."
         ) from error
     if parsed.strftime("%H:%M") != value:
-        raise ValueError("DAILY_SCAN_TIME must use 24-hour HH:MM format.")
+        raise ValueError("AUTO_SCAN_TIME must use 24-hour HH:MM format.")
     return parsed
 
 
@@ -190,9 +190,9 @@ def create_app(
         if scan_on_startup is not None
         else _environment_flag("SCAN_ON_STARTUP", True)
     )
-    daily_scan_enabled = _environment_flag("DAILY_SCAN_ENABLED", False)
+    auto_scan_enabled = _environment_flag("AUTO_SCAN_ENABLED", False)
     daily_scan_time = _parse_daily_scan_time(
-        os.getenv("DAILY_SCAN_TIME", "02:00")
+        os.getenv("AUTO_SCAN_TIME", "02:00")
     )
     daily_scan_schedule = _parse_daily_scan_schedule(
         os.getenv("DAILY_SCAN_SCHEDULE", "@daily")
@@ -227,7 +227,7 @@ def create_app(
         database.mark_running_scans_interrupted(_now())
         if startup_scan:
             scan_manager.start_scan()
-        if daily_scan_enabled:
+        if auto_scan_enabled:
             daily_scan_task = asyncio.create_task(
                 _run_daily_scans(
                     scan_manager,

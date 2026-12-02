@@ -60,9 +60,9 @@ docker compose -f compose.yaml -f compose.photos.yaml up --build -d
 | `PUID` | `1000` | User ID used when building the container image; should be able to write to `config/` and the photo directory when mounted. |
 | `PGID` | `1000` | Group ID used when building the container image. |
 | `SCAN_ON_STARTUP` | `true` | Run a scan when the app starts. |
-| `DAILY_SCAN_ENABLED` | `false` | Enable automatic scheduled scans. |
+| `AUTO_SCAN_ENABLED` | `false` | Enable automatic scheduled scans. |
 | `DAILY_SCAN_SCHEDULE` | `@daily` | Schedule frequency: `@daily` or `@weekly` (every Sunday). |
-| `DAILY_SCAN_TIME` | `02:00` | Scan time in 24-hour `HH:MM` format, in the container timezone. |
+| `AUTO_SCAN_TIME` | `02:00` | Scheduled scan time in 24-hour `HH:MM` format, in the container timezone. |
 | `TZ` | `Etc/UTC` | Container timezone used by scheduled scans; use an IANA timezone such as `America/Toronto`. |
 | `PHOTO_ROOT` | `/media/photos` | Container directory to scan. Compose sets this; if the default mount is absent, the app uses `/data/photos`. |
 | `DATABASE_PATH` | `/config/random-photo-tool.sqlite3` | SQLite database location. Compose sets this path under the persistent `/config` mount. |
@@ -98,8 +98,8 @@ database under `/config`, and runs as Unraid's common `nobody:users` IDs
 (`99:100`). If no photo path is configured, the app uses `/data/photos`
 inside the container. Adjust the host paths and permissions to match your
 shares. The photo path must be writable for confirmed deletions.
-Scheduled scans can be enabled with `DAILY_SCAN_ENABLED` and configured using
-`DAILY_SCAN_SCHEDULE`, `DAILY_SCAN_TIME`, and the `TZ` timezone variable.
+Scheduled scans can be enabled with `AUTO_SCAN_ENABLED` and configured using
+`DAILY_SCAN_SCHEDULE`, `AUTO_SCAN_TIME`, and the `TZ` timezone variable.
 
 The GHCR package must be public for Unraid to pull it without registry
 credentials. If it remains private, configure GHCR authentication in Unraid.

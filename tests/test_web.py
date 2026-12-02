@@ -134,8 +134,8 @@ def test_daily_scan_environment_starts_scheduler(
 ) -> None:
     photo_root = tmp_path / "photos"
     photo_root.mkdir()
-    monkeypatch.setenv("DAILY_SCAN_ENABLED", "true")
-    monkeypatch.setenv("DAILY_SCAN_TIME", "03:15")
+    monkeypatch.setenv("AUTO_SCAN_ENABLED", "true")
+    monkeypatch.setenv("AUTO_SCAN_TIME", "03:15")
     monkeypatch.setenv("DAILY_SCAN_SCHEDULE", "@weekly")
     scheduled_schedules: list[tuple[datetime_time, DailyScanSchedule]] = []
 
@@ -167,8 +167,8 @@ def test_daily_scheduler_is_disabled_by_default(
 ) -> None:
     photo_root = tmp_path / "photos"
     photo_root.mkdir()
-    monkeypatch.delenv("DAILY_SCAN_ENABLED", raising=False)
-    monkeypatch.setenv("DAILY_SCAN_TIME", "03:15")
+    monkeypatch.delenv("AUTO_SCAN_ENABLED", raising=False)
+    monkeypatch.setenv("AUTO_SCAN_TIME", "03:15")
     scheduler_started = False
 
     async def fake_scheduler(

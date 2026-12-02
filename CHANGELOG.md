@@ -11,10 +11,14 @@
 - Add optional daily and weekly scans with configurable time and container
   timezone.
 - Add a GitHub repository link to the main page footer.
-
 - Initial Dockerized web app for finding duplicate files in a mounted photo
   directory.
 - Image-only duplicate gallery with previews, file details, and confirmed
   deletion of unchanged duplicate images.
 - SQLite persistence in the mounted `config/` directory.
 - GitHub Actions workflow for running tests and building the Docker image.
+
+### Changed
+
+- Rename `DAILY_SCAN_ENABLED` to `AUTO_SCAN_ENABLED` for scheduled scans.
+- Rename `DAILY_SCAN_TIME` to `AUTO_SCAN_TIME` for consistency.
