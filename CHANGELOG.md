@@ -8,6 +8,7 @@
 
 ### Added
 
+- Add optional daily scans with configurable time and container timezone.
 - Add a GitHub repository link to the main page footer.
 
 - Initial Dockerized web app for finding duplicate files in a mounted photo

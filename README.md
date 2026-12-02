@@ -54,6 +54,13 @@ docker compose -f compose.yaml -f compose.photos.yaml up --build -d
 The app scans on startup by default. Click **Scan photos** to run another
 scan. Set `SCAN_ON_STARTUP=false` in `.env` to disable the startup scan.
 Scan data is stored in `config/random-photo-tool.sqlite3`.
+
+Daily scans are disabled by default. Set `DAILY_SCAN_ENABLED=true` to enable
+them and `DAILY_SCAN_TIME=02:00` to choose the daily time in 24-hour `HH:MM`
+format. The time uses the container timezone, configured with `TZ` (for
+example, `TZ=America/Toronto`). If a scan is already running at that time,
+the scheduled scan starts after it finishes.
+
 At startup, the app compares the resolved photo-root path and its filesystem
 device/inode with the saved identity. If they differ, it clears the old scan
 records before scanning the new source. Existing databases without a saved
@@ -75,6 +82,8 @@ database under `/config`, and runs as Unraid's common `nobody:users` IDs
 (`99:100`). If no photo path is configured, the app uses `/data/photos`
 inside the container. Adjust the host paths and permissions to match your
 shares. The photo path must be writable for confirmed deletions.
+Daily scans can be enabled with the `DAILY_SCAN_ENABLED` variable and
+configured using `DAILY_SCAN_TIME` and the `TZ` timezone variable.
 
 The GHCR package must be public for Unraid to pull it without registry
 credentials. If it remains private, configure GHCR authentication in Unraid.

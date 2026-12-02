@@ -1,5 +1,7 @@
+import asyncio
 import os
 import time
+from datetime import datetime, timedelta, time as datetime_time
 from io import BytesIO
 from pathlib import Path
 
@@ -7,7 +9,12 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from app.main import create_app
+from app.main import (
+    ScanAlreadyRunningError,
+    _parse_daily_scan_time,
+    _run_daily_scans,
+    create_app,
+)
 
 
 def image_bytes(color: tuple[int, int, int] = (12, 34, 56)) -> bytes:
@@ -24,6 +31,111 @@ def wait_for_scan(client: TestClient) -> dict[str, object]:
             return scan
         time.sleep(0.01)
     raise AssertionError("Scan did not finish in time.")
+
+
+def test_daily_scan_time_requires_zero_padded_24_hour_hh_mm() -> None:
+    assert _parse_daily_scan_time("02:05") == datetime_time(2, 5)
+    with pytest.raises(ValueError, match="HH:MM"):
+        _parse_daily_scan_time("2:05")
+    with pytest.raises(ValueError, match="HH:MM"):
+        _parse_daily_scan_time("25:00")
+
+
+def test_daily_scheduler_waits_for_current_scan_and_runs_at_next_time() -> None:
+    current_time = datetime(2026, 12, 1, 1, 59)
+
+    class FakeScanManager:
+        calls = 0
+
+        def start_scan(self) -> None:
+            self.calls += 1
+            if self.calls == 1:
+                raise ScanAlreadyRunningError
+
+    class StopScheduler(Exception):
+        pass
+
+    manager = FakeScanManager()
+    sleeps = 0
+
+    async def controlled_sleep(seconds: float) -> None:
+        nonlocal current_time, sleeps
+        sleeps += 1
+        if sleeps <= 2:
+            current_time += timedelta(seconds=seconds)
+        else:
+            raise StopScheduler
+
+    with pytest.raises(StopScheduler):
+        asyncio.run(
+            _run_daily_scans(
+                manager,
+                datetime_time(2, 0),
+                now=lambda: current_time,
+                sleep=controlled_sleep,
+            )
+        )
+
+    assert manager.calls == 2
+    assert current_time == datetime(2026, 12, 1, 2, 0, 1)
+
+
+def test_daily_scan_environment_starts_scheduler(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    photo_root = tmp_path / "photos"
+    photo_root.mkdir()
+    monkeypatch.setenv("DAILY_SCAN_ENABLED", "true")
+    monkeypatch.setenv("DAILY_SCAN_TIME", "03:15")
+    scheduled_times: list[datetime_time] = []
+
+    async def fake_scheduler(
+        _scan_manager: object,
+        scheduled_time: datetime_time,
+    ) -> None:
+        scheduled_times.append(scheduled_time)
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr("app.main._run_daily_scans", fake_scheduler)
+    app = create_app(
+        photo_root=photo_root,
+        database_path=tmp_path / "config" / "test.sqlite3",
+        scan_on_startup=False,
+    )
+
+    with TestClient(app) as client:
+        assert client.get("/healthz").status_code == 200
+        assert scheduled_times == [datetime_time(3, 15)]
+
+
+def test_daily_scheduler_is_disabled_by_default(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    photo_root = tmp_path / "photos"
+    photo_root.mkdir()
+    monkeypatch.delenv("DAILY_SCAN_ENABLED", raising=False)
+    monkeypatch.setenv("DAILY_SCAN_TIME", "03:15")
+    scheduler_started = False
+
+    async def fake_scheduler(
+        _scan_manager: object,
+        _scheduled_time: datetime_time,
+    ) -> None:
+        nonlocal scheduler_started
+        scheduler_started = True
+
+    monkeypatch.setattr("app.main._run_daily_scans", fake_scheduler)
+    app = create_app(
+        photo_root=photo_root,
+        database_path=tmp_path / "config" / "test.sqlite3",
+        scan_on_startup=False,
+    )
+
+    with TestClient(app) as client:
+        assert client.get("/healthz").status_code == 200
+        assert not scheduler_started
 
 
 def create_test_app(tmp_path: Path, photo_root: Path):

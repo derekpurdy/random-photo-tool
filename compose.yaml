@@ -7,8 +7,11 @@ services:
         APP_UID: ${PUID:-1000}
     environment:
       DATABASE_PATH: /config/random-photo-tool.sqlite3
+      DAILY_SCAN_ENABLED: ${DAILY_SCAN_ENABLED:-false}
+      DAILY_SCAN_TIME: ${DAILY_SCAN_TIME:-02:00}
       PHOTO_ROOT: /media/photos
       SCAN_ON_STARTUP: ${SCAN_ON_STARTUP:-true}
+      TZ: ${TZ:-Etc/UTC}
     ports:
       - "127.0.0.1:${APP_PORT:-8000}:8000"
     restart: unless-stopped

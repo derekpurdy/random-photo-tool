@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import threading
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, Response
@@ -39,8 +40,56 @@ def _environment_flag(name: str, default: bool) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _parse_daily_scan_time(value: str) -> time:
+    try:
+        parsed = datetime.strptime(value, "%H:%M").time()
+    except ValueError as error:
+        raise ValueError(
+            "DAILY_SCAN_TIME must use 24-hour HH:MM format."
+        ) from error
+    if parsed.strftime("%H:%M") != value:
+        raise ValueError("DAILY_SCAN_TIME must use 24-hour HH:MM format.")
+    return parsed
+
+
 class ScanAlreadyRunningError(Exception):
     pass
+
+
+async def _run_daily_scans(
+    scan_manager: ScanManager,
+    daily_scan_time: time,
+    *,
+    now: Callable[[], datetime] = datetime.now,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+) -> None:
+    while True:
+        current_time = now()
+        next_scan = datetime.combine(current_time.date(), daily_scan_time)
+        if next_scan <= current_time:
+            next_scan += timedelta(days=1)
+        await sleep(max(0, next_scan.timestamp() - current_time.timestamp()))
+
+        while True:
+            try:
+                scan_manager.start_scan()
+            except ScanAlreadyRunningError:
+                logger.info("Daily scan is waiting for the current scan to finish.")
+                await sleep(1)
+            else:
+                logger.info("Started scheduled daily scan.")
+                break
+
+
+def _log_daily_scan_failure(task: asyncio.Task[None]) -> None:
+    if task.cancelled():
+        return
+    error = task.exception()
+    if error is not None:
+        logger.error(
+            "Daily scan scheduler stopped unexpectedly.",
+            exc_info=(type(error), error, error.__traceback__),
+        )
 
 
 class ScanManager:
@@ -120,12 +169,17 @@ def create_app(
         if scan_on_startup is not None
         else _environment_flag("SCAN_ON_STARTUP", True)
     )
+    daily_scan_enabled = _environment_flag("DAILY_SCAN_ENABLED", False)
+    daily_scan_time = _parse_daily_scan_time(
+        os.getenv("DAILY_SCAN_TIME", "02:00")
+    )
 
     database = Database(configured_database_path)
     scan_manager = ScanManager(configured_photo_root, database)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
+        daily_scan_task: asyncio.Task[None] | None = None
         database.initialize()
         if use_container_local_photo_root:
             logger.warning(
@@ -149,7 +203,21 @@ def create_app(
         database.mark_running_scans_interrupted(_now())
         if startup_scan:
             scan_manager.start_scan()
-        yield
+        if daily_scan_enabled:
+            daily_scan_task = asyncio.create_task(
+                _run_daily_scans(scan_manager, daily_scan_time),
+                name="daily-photo-scan",
+            )
+            daily_scan_task.add_done_callback(_log_daily_scan_failure)
+        try:
+            yield
+        finally:
+            if daily_scan_task is not None:
+                daily_scan_task.cancel()
+                try:
+                    await daily_scan_task
+                except asyncio.CancelledError:
+                    pass
 
     app = FastAPI(title="Random Photo Tool", lifespan=lifespan)
     app.state.database = database
