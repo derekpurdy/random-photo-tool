@@ -8,9 +8,13 @@
 
 ### Added
 
+- Add a current app screenshot to the README.
+- Stream live identical and similar-photo results with previews during scans.
 - Show EXIF capture dates, embedded keywords, and GPS coordinates on
   duplicate comparison cards.
 - Reuse cached image metadata and hashes for unchanged files during rescans.
+- Find visually similar photos with perceptual hashes, percentage scores, and
+  an adjustable UI threshold.
 - Add optional daily and weekly scans with configurable time and container
   timezone.
 - Add a GitHub repository link to the main page footer.

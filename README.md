@@ -10,6 +10,12 @@ images. It compares file sizes first, then calculates SHA-256 hashes for
 same-size image candidates. It can permanently delete a selected duplicate
 after confirmation. The scan is recursive and compares images across the
 entire mounted directory, including files in different nested folders.
+It also finds visually similar near-duplicates using perceptual hashes; those
+matches include a percentage score and require review before deletion.
+
+![Photo duplicate comparison with metadata](./docs/images/duplicate-comparison.png)
+
+*Shown with synthetic sample photos.*
 
 Image formats are detected from file contents using Pillow, with HEIF/HEIC
 support enabled through `pillow-heif`.
@@ -19,12 +25,17 @@ support enabled through `pillow-heif`.
 - Recursive scan of image files across all folders under `/media/photos`
 - Scan automatically on startup and manually from the web page
 - Duplicate groups based on matching file size and SHA-256 checksum
+- Similar-image pairs scored with perceptual hashes and filterable from
+  75% to 100% similarity (85% by default)
 - Incremental rescans that reuse cached metadata and hashes for unchanged
   images
 - Image previews and details including format, dimensions, path, size,
   modified time, EXIF capture date, embedded keywords, and GPS coordinates
 - Explicitly confirmed removal of a selected duplicate image
+- Explicitly confirmed removal of a selected image from a similar pair
 - Progress, scan summaries, and warnings for unreadable or changing files
+- Live identical and similar-match previews while a scan is running; deletion
+  remains available only after the scan completes
 - SQLite-backed scan status and results stored in the local `config/` directory
 - Container-local `/data/photos` fallback when the default photo mount is
   absent
@@ -73,7 +84,8 @@ Compose maps `PUID` and `PGID` to the Docker build arguments `APP_UID` and
 `APP_GID`, respectively.
 
 The app scans on startup by default. Click **Scan photos** to run another
-scan. Set `SCAN_ON_STARTUP=false` in `.env` to disable the startup scan.
+scan. Matching images appear in the results as they are found. Set
+`SCAN_ON_STARTUP=false` in `.env` to disable the startup scan.
 Scan data is stored in `config/random-photo-tool.sqlite3`.
 
 Comparison cards show an image's capture date from EXIF, embedded keywords
@@ -81,12 +93,22 @@ from EXIF, IPTC, and XMP metadata, and GPS coordinates when present. Missing
 metadata is shown as **Not recorded**. Coordinates are displayed directly;
 the app does not reverse-geocode locations.
 
+Select **Identical** or **Similar** above the results. Similar matches use a
+perceptual hash based on image appearance, with a match score calculated from
+the number of matching hash bits. The minimum score can be adjusted from 75%
+to 100%; the initial threshold is 85%. This finds visually similar versions
+such as resized or recompressed images, not different photos that depict the
+same subject. Similarity is approximate, so review each pair carefully before
+using the confirmed delete action.
+
 The first scan after upgrading builds a catalog of all readable images.
-Subsequent scans still walk the directories to detect additions and removals,
-but skip reopening unchanged images and reuse cached hashes. Cache validity
-uses the file's device, inode, size, modification time, and change time. As
-with any stat-based cache, content changes that preserve all of those values
-may not be detected until the file's signature changes.
+It also computes a perceptual hash for each readable image; later scans reuse
+these hashes for unchanged files. Subsequent scans still walk the directories
+to detect additions and removals, but skip reopening unchanged images and
+reuse cached metadata and cryptographic hashes. Cache validity uses the file's
+device, inode, size, modification time, and change time. As with any stat-based
+cache, content changes that preserve all of those values may not be detected
+until the file's signature changes.
 
 If a scan is already running at the scheduled time, the scheduled scan starts
 after it finishes.
@@ -157,6 +179,10 @@ docker pull ghcr.io/derekpurdy/random-photo-tool:latest
 - `POST /api/scans` starts a scan, or returns `409` if one is already running.
 - `GET /api/scans/{scan_id}/duplicates` returns duplicate groups and per-file
   capture dates, embedded keywords, and GPS coordinates when available.
+- `GET /api/scans/{scan_id}/live` returns partial duplicate and similar groups
+  while the scan is running.
+- `GET /api/scans/{scan_id}/live/files/preview?path={relative_path}` serves a
+  preview only when that path belongs to a current live match.
 - `GET /api/scans/{scan_id}/issues` returns paths that could not be checked.
 - `GET /api/scans/{scan_id}/files/{file_id}/preview` serves a generated preview
   for an image in a duplicate group.

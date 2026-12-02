@@ -27,8 +27,8 @@
           <p class="eyebrow">PHOTO LIBRARY CLEANUP</p>
           <h1>Find the copies.<br><span>Keep the moments.</span></h1>
           <p class="intro">
-            Compare identical images side by side. Review every detail, then
-            choose exactly which copy to remove.
+            Find identical and visually similar images. Review every detail,
+            then choose exactly which image to remove.
           </p>
         </div>
         <button id="scan-button" class="scan-button" type="button">
@@ -54,11 +54,11 @@
             <dd id="files-scanned">0</dd>
           </div>
           <div>
-            <dt>Duplicate sets</dt>
+            <dt>Identical sets</dt>
             <dd id="duplicate-groups">0</dd>
           </div>
           <div>
-            <dt>Extra copies</dt>
+            <dt>Extra identical copies</dt>
             <dd id="duplicate-files">0</dd>
           </div>
           <div>
@@ -72,15 +72,54 @@
         <div class="results-heading">
           <div>
             <p class="eyebrow">REVIEW &amp; REMOVE</p>
-            <h2>Duplicate images</h2>
+            <h2 id="results-title">Identical images</h2>
           </div>
           <span id="result-count" class="result-count"></span>
+        </div>
+        <div class="match-filters">
+          <div
+            class="match-type-controls"
+            role="group"
+            aria-label="Filter photo matches"
+          >
+            <button
+              id="identical-filter"
+              class="filter-button"
+              type="button"
+              aria-pressed="true"
+            >
+              Identical
+            </button>
+            <button
+              id="similar-filter"
+              class="filter-button"
+              type="button"
+              aria-pressed="false"
+            >
+              Similar
+            </button>
+          </div>
+          <div id="similarity-control" class="similarity-control" hidden>
+            <div class="similarity-control-label">
+              <label for="similarity-threshold">Minimum similarity</label>
+              <output id="similarity-value" for="similarity-threshold">85%</output>
+            </div>
+            <input
+              id="similarity-threshold"
+              type="range"
+              min="75"
+              max="100"
+              step="1"
+              value="85"
+            >
+            <p>Visual matches are approximate; review before deleting.</p>
+          </div>
         </div>
         <div id="results" class="results-list">
           <div class="empty-state">
             <span class="empty-icon" aria-hidden="true">▧</span>
             <h3>No scan results yet</h3>
-            <p>Start a scan to find identical images in your library.</p>
+            <p>Start a scan to find identical and similar images.</p>
           </div>
         </div>
       </section>

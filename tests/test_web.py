@@ -1,13 +1,15 @@
 import asyncio
 import os
+import threading
 import time
+from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta, time as datetime_time
 from io import BytesIO
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from app.main import (
     DailyScanSchedule,
@@ -16,7 +18,9 @@ from app.main import (
     _parse_daily_scan_time,
     _run_daily_scans,
     create_app,
+    scan_directory,
 )
+from app.scanner import DuplicateGroup, ScannedFile, SimilarGroup, ScanResult
 
 
 def image_bytes(color: tuple[int, int, int] = (12, 34, 56)) -> bytes:
@@ -39,6 +43,26 @@ def image_bytes_with_exif_metadata() -> bytes:
     Image.new("RGB", (8, 6), color=(12, 34, 56)).save(
         output, format="JPEG", exif=exif
     )
+    return output.getvalue()
+
+
+def patterned_image_bytes(
+    format: str = "PNG",
+    brightness: float = 1.0,
+    variant: bool = False,
+) -> bytes:
+    image = Image.new("RGB", (128, 96), color=(235, 230, 220))
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((10, 8, 84, 82), fill=(40, 100, 170))
+    draw.ellipse((48, 20, 116, 88), fill=(205, 65, 50))
+    draw.line((4, 90, 124, 5), fill=(35, 40, 45), width=4)
+    if variant:
+        draw.rectangle((0, 0, 20, 20), fill=(0, 0, 0))
+    if brightness != 1.0:
+        image = image.point(lambda value: int(value * brightness))
+    output = BytesIO()
+    options = {"quality": 90} if format == "JPEG" else {}
+    image.save(output, format=format, **options)
     return output.getvalue()
 
 
@@ -272,6 +296,91 @@ def test_manual_scan_returns_image_duplicate_results(tmp_path: Path) -> None:
     assert repeated_scan["files_reused"] == 2
 
 
+def test_running_scan_exposes_live_results_and_safe_previews(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    photo_root = tmp_path / "photos"
+    photo_root.mkdir()
+    content = image_bytes()
+    (photo_root / "one.png").write_bytes(content)
+    (photo_root / "two.png").write_bytes(content)
+    (photo_root / "original.png").write_bytes(patterned_image_bytes())
+    (photo_root / "recompressed.jpg").write_bytes(
+        patterned_image_bytes("JPEG", brightness=0.97, variant=True)
+    )
+    app = create_test_app(tmp_path, photo_root)
+    partial_ready = threading.Event()
+    resume_scan = threading.Event()
+    original_scan = scan_directory
+
+    def delayed_scan(
+        root: Path,
+        progress: Callable[[str, int, int, int, int], None] | None,
+        previous_files: Mapping[str, ScannedFile] | None,
+        partial_results: Callable[
+            [tuple[DuplicateGroup, ...], tuple[SimilarGroup, ...]],
+            None,
+        ],
+    ) -> ScanResult:
+        def capture_partial(
+            groups: tuple[DuplicateGroup, ...],
+            similar_groups: tuple[SimilarGroup, ...],
+        ) -> None:
+            partial_results(groups, similar_groups)
+            if groups and similar_groups and not partial_ready.is_set():
+                partial_ready.set()
+                if not resume_scan.wait(timeout=5):
+                    raise TimeoutError("Test did not resume the scan.")
+
+        return original_scan(
+            root,
+            progress=progress,
+            previous_files=previous_files,
+            partial_results=capture_partial,
+        )
+
+    monkeypatch.setattr("app.main.scan_directory", delayed_scan)
+
+    with TestClient(app) as client:
+        try:
+            started = client.post("/api/scans")
+            scan_id = started.json()["scan"]["id"]
+            assert partial_ready.wait(timeout=5)
+
+            response = client.get(f"/api/scans/{scan_id}/live")
+            assert response.status_code == 200
+            groups = response.json()["groups"]
+            assert len(groups) == 1
+            assert len(response.json()["similar_groups"]) == 1
+            files = groups[0]["files"]
+            assert len(files) == 2
+            assert "id" not in files[0]
+
+            preview = client.get(
+                f"/api/scans/{scan_id}/live/files/preview",
+                params={"path": files[0]["path"]},
+            )
+            assert preview.status_code == 200
+            assert preview.headers["cache-control"] == "no-store"
+            assert Image.open(BytesIO(preview.content)).size == (8, 6)
+
+            outside_match = client.get(
+                f"/api/scans/{scan_id}/live/files/preview",
+                params={"path": "unmatched.png"},
+            )
+            assert outside_match.status_code == 404
+
+            live_delete = client.delete(f"/api/scans/{scan_id}/files/1")
+            assert live_delete.status_code == 409
+        finally:
+            resume_scan.set()
+
+        completed = wait_for_scan(client)
+        assert completed["status"] == "completed"
+        assert client.get(f"/api/scans/{scan_id}/live").status_code == 404
+
+
 def test_duplicate_endpoint_returns_embedded_exif_metadata(
     tmp_path: Path,
 ) -> None:
@@ -294,6 +403,52 @@ def test_duplicate_endpoint_returns_embedded_exif_metadata(
     assert files[0]["keywords"] == ["family", "beach"]
     assert files[0]["latitude"] == pytest.approx(12.5)
     assert files[0]["longitude"] == pytest.approx(45.2583333333)
+
+
+def test_similar_photo_api_filter_and_confirmed_delete(
+    tmp_path: Path,
+) -> None:
+    photo_root = tmp_path / "photos"
+    photo_root.mkdir()
+    (photo_root / "original.png").write_bytes(patterned_image_bytes())
+    (photo_root / "recompressed.jpg").write_bytes(
+        patterned_image_bytes("JPEG", brightness=0.97, variant=True)
+    )
+    app = create_test_app(tmp_path, photo_root)
+
+    with TestClient(app) as client:
+        client.post("/api/scans")
+        scan = wait_for_scan(client)
+        assert scan["status"] == "completed"
+        assert client.get(
+            f"/api/scans/{scan['id']}/duplicates"
+        ).json()["groups"] == []
+
+        similar_response = client.get(
+            f"/api/scans/{scan['id']}/similar?minimum_similarity=75"
+        )
+        assert similar_response.status_code == 200
+        groups = similar_response.json()["groups"]
+        assert len(groups) == 1
+        group = groups[0]
+        assert 75 <= group["similarity"] < 100
+
+        too_high = client.get(
+            f"/api/scans/{scan['id']}/similar"
+            f"?minimum_similarity={group['similarity'] + 0.1}"
+        )
+        assert too_high.json()["groups"] == []
+
+        file_id = group["files"][0]["id"]
+        delete_response = client.delete(
+            f"/api/scans/{scan['id']}/files/{file_id}"
+        )
+        assert delete_response.status_code == 200
+        assert client.get(
+            f"/api/scans/{scan['id']}/similar?minimum_similarity=75"
+        ).json()["groups"] == []
+
+    assert not (photo_root / group["files"][0]["path"]).exists()
 
 
 def test_incremental_scan_refreshes_added_and_removed_images(
@@ -347,6 +502,9 @@ def test_home_page_has_github_repository_link_in_footer(tmp_path: Path) -> None:
     assert 'aria-label="View Random Photo Tool on GitHub"' in response.text
     assert 'width="16"' in response.text
     assert 'height="16"' in response.text
+    assert 'id="identical-filter"' in response.text
+    assert 'id="similar-filter"' in response.text
+    assert 'id="similarity-threshold"' in response.text
 
 
 def test_startup_uses_container_local_directory_when_default_mount_is_missing(
