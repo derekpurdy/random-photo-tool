@@ -68,6 +68,23 @@ def test_manual_scan_returns_image_duplicate_results(tmp_path: Path) -> None:
         assert Image.open(BytesIO(preview.content)).size == (8, 6)
 
 
+def test_home_page_has_github_repository_link_in_footer(tmp_path: Path) -> None:
+    photo_root = tmp_path / "photos"
+    photo_root.mkdir()
+    app = create_app(
+        photo_root=photo_root,
+        database_path=tmp_path / "config" / "test.sqlite3",
+        scan_on_startup=False,
+    )
+
+    with TestClient(app) as client:
+        response = client.get("/")
+
+    assert response.status_code == 200
+    assert 'href="https://github.com/derekpurdy/random-photo-tool"' in response.text
+    assert 'aria-label="View Random Photo Tool on GitHub"' in response.text
+
+
 def test_startup_uses_container_local_directory_when_default_mount_is_missing(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

@@ -1,5 +1,10 @@
 ## Random Photo Tool
 
+[![Build status][ci-badge]][ci-workflow]
+
+[ci-badge]: https://github.com/derekpurdy/random-photo-tool/actions/workflows/ci.yml/badge.svg
+[ci-workflow]: https://github.com/derekpurdy/random-photo-tool/actions/workflows/ci.yml
+
 A small web app that scans a mounted photo directory and reports duplicate
 images. It compares file sizes first, then calculates SHA-256 hashes for
 same-size image candidates. It can permanently delete a selected duplicate
@@ -21,6 +26,7 @@ support enabled through `pillow-heif`.
 - SQLite-backed scan status and results stored in the local `config/` directory
 - Container-local `/data/photos` fallback when the default photo mount is
   absent
+- Footer link to the project repository on GitHub
 - Web port bound to localhost by default
 
 ### Quick start with Docker Compose

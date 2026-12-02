@@ -546,10 +546,41 @@ h1 span {
 }
 
 .page-footer {
+  display: flex;
+  flex-wrap: wrap;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 14px;
   margin-top: 30px;
   color: var(--muted);
   font-size: 0.72rem;
   text-align: center;
+}
+
+.github-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: inherit;
+  text-decoration: none;
+  transition: color 150ms ease;
+}
+
+.github-link:hover {
+  color: var(--accent);
+}
+
+.github-link:focus-visible {
+  border-radius: 3px;
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.github-icon {
+  width: 16px;
+  height: 16px;
+  fill: currentColor;
 }
 
 .delete-dialog {

@@ -1,8 +1,9 @@
 ## Repository overview
 
 This repository contains a Dockerized FastAPI app that scans images under
-`/media/photos`, persists scan results in `/config`, and presents duplicate
-images in a browser UI.
+`/media/photos`, falling back to container-local `/data/photos` when the
+default mount is absent. It persists scan results in `/config` and presents
+duplicate images in a browser UI.
 
 ## Engineering expectations
 
@@ -14,7 +15,12 @@ images in a browser UI.
 - Resolve scanned paths under the configured photo root; never expose an API
   that accepts an arbitrary server filesystem path.
 - Preserve the read-write photo mount because confirmed deletion is a supported
-  action. Bind the web port to localhost by default.
+  action when configured. Compose runs without a photo mount by default;
+  `compose.photos.yaml` adds an external photo bind mount. Bind the web port
+  to localhost by default.
+- Compare the resolved photo-root path and its filesystem device/inode with
+  the saved identity at startup. Clear saved scan results when the identity
+  changes; adopt existing results when no identity has been recorded yet.
 - Keep database artifacts out of Git and stored in the mounted `config/`
   directory.
 - Update user documentation and the changelog for user-visible changes.
