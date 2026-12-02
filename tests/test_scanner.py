@@ -1,3 +1,5 @@
+import os
+import time
 from io import BytesIO
 from pathlib import Path
 
@@ -93,6 +95,75 @@ def test_extracts_embedded_dates_keywords_and_gps(tmp_path: Path) -> None:
     assert file.keywords == ("beach", "family", "trip")
     assert file.latitude == pytest.approx(-72.5)
     assert file.longitude == pytest.approx(-120.2583333333)
+
+
+def test_reuses_cached_metadata_and_hashes_for_unchanged_files(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    content = image_bytes((20, 40, 60))
+    (tmp_path / "one.png").write_bytes(content)
+    (tmp_path / "two.png").write_bytes(content)
+    first_scan = scan_directory(tmp_path)
+    previous_files = {file.path: file for file in first_scan.catalog_files}
+
+    def unexpected_image_open(_path: Path):
+        pytest.fail("Unchanged files should not be reopened.")
+
+    monkeypatch.setattr("app.scanner.Image.open", unexpected_image_open)
+    second_scan = scan_directory(tmp_path, previous_files=previous_files)
+
+    assert second_scan.files_scanned == 2
+    assert second_scan.files_hashed == 0
+    assert second_scan.files_reused == 2
+    assert len(second_scan.duplicate_groups) == 1
+
+
+def test_hashes_an_unchanged_singleton_when_a_matching_file_is_added(
+    tmp_path: Path,
+) -> None:
+    content = image_bytes((20, 40, 60))
+    (tmp_path / "one.png").write_bytes(content)
+    first_scan = scan_directory(tmp_path)
+    (tmp_path / "two.png").write_bytes(content)
+
+    second_scan = scan_directory(
+        tmp_path,
+        previous_files={file.path: file for file in first_scan.catalog_files},
+    )
+
+    assert second_scan.files_hashed == 2
+    assert second_scan.files_reused == 0
+    assert len(second_scan.duplicate_groups) == 1
+
+
+def test_refreshes_file_changed_with_original_mtime(
+    tmp_path: Path,
+) -> None:
+    content = image_bytes((20, 40, 60))
+    first_path = tmp_path / "one.png"
+    second_path = tmp_path / "two.png"
+    first_path.write_bytes(content)
+    second_path.write_bytes(content)
+    first_scan = scan_directory(tmp_path)
+    original_stat = second_path.stat()
+    changed_content = image_bytes((60, 40, 20))
+    assert len(changed_content) == original_stat.st_size
+    time.sleep(0.02)
+    second_path.write_bytes(changed_content)
+    os.utime(
+        second_path,
+        ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns),
+    )
+
+    second_scan = scan_directory(
+        tmp_path,
+        previous_files={file.path: file for file in first_scan.catalog_files},
+    )
+
+    assert second_scan.files_hashed == 1
+    assert second_scan.files_reused == 1
+    assert second_scan.duplicate_groups == ()
 
 
 def test_does_not_group_different_images_with_the_same_size(

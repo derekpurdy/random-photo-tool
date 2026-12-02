@@ -8,7 +8,7 @@ services:
     environment:
       DATABASE_PATH: /config/random-photo-tool.sqlite3
       AUTO_SCAN_ENABLED: ${AUTO_SCAN_ENABLED:-false}
-      DAILY_SCAN_SCHEDULE: "${DAILY_SCAN_SCHEDULE:-@daily}"
+      AUTO_SCAN_SCHEDULE: "${AUTO_SCAN_SCHEDULE:-@daily}"
       AUTO_SCAN_TIME: ${AUTO_SCAN_TIME:-02:00}
       PHOTO_ROOT: /media/photos
       SCAN_ON_STARTUP: ${SCAN_ON_STARTUP:-true}

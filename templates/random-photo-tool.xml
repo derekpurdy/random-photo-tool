@@ -19,7 +19,7 @@
   <Config Name="App Configuration" Target="/config" Default="" Mode="rw" Description="Persistent database and application data" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/random-photo-tool</Config>
   <Config Name="Scan On Startup" Target="SCAN_ON_STARTUP" Default="true" Mode="" Description="Start a scan when the container launches" Type="Variable" Display="always" Required="false" Mask="false">true</Config>
   <Config Name="Enable Scheduled Scans" Target="AUTO_SCAN_ENABLED" Default="false" Mode="" Description="Automatically run scans using the configured schedule" Type="Variable" Display="always" Required="false" Mask="false">false</Config>
-  <Config Name="Daily Scan Schedule" Target="DAILY_SCAN_SCHEDULE" Default="@daily" Mode="" Description="Use @daily for every day or @weekly for every Sunday" Type="Variable" Display="always" Required="false" Mask="false">@daily</Config>
+  <Config Name="Auto Scan Schedule" Target="AUTO_SCAN_SCHEDULE" Default="@daily" Mode="" Description="Use @daily for every day or @weekly for every Sunday" Type="Variable" Display="always" Required="false" Mask="false">@daily</Config>
   <Config Name="Scheduled Scan Time" Target="AUTO_SCAN_TIME" Default="02:00" Mode="" Description="Scheduled scan time in 24-hour HH:MM format, using the configured container timezone" Type="Variable" Display="always" Required="false" Mask="false">02:00</Config>
   <Config Name="Timezone" Target="TZ" Default="Etc/UTC" Mode="" Description="Container timezone used for daily scan scheduling (IANA timezone, e.g. America/Toronto)" Type="Variable" Display="always" Required="false" Mask="false">Etc/UTC</Config>
 </Container>

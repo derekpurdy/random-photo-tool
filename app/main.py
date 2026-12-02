@@ -63,7 +63,7 @@ def _parse_daily_scan_schedule(value: str) -> DailyScanSchedule:
         return DailyScanSchedule(value.strip().lower())
     except ValueError as error:
         raise ValueError(
-            "DAILY_SCAN_SCHEDULE must be @daily or @weekly."
+            "AUTO_SCAN_SCHEDULE must be @daily or @weekly."
         ) from error
 
 
@@ -144,19 +144,25 @@ class ScanManager:
 
     def _run_scan(self, scan_id: int) -> None:
         try:
+            previous_files = self.database.file_catalog(self.photo_root)
             result = scan_directory(
                 self.photo_root,
-                progress=lambda phase, scanned, hashed, candidates: (
+                progress=lambda phase, scanned, hashed, reused, candidates: (
                     self.database.update_progress(
-                        scan_id, phase, scanned, hashed, candidates
+                        scan_id, phase, scanned, hashed, reused, candidates
                     )
                 ),
+                previous_files=previous_files,
             )
+            del previous_files
             self.database.complete_scan(scan_id, result, _now())
             logger.info(
-                "Scan %s completed: %d files, %d duplicate groups, %d issues",
+                "Scan %s completed: %d files, %d hashes, %d cached hashes, "
+                "%d duplicate groups, %d issues",
                 scan_id,
                 result.files_scanned,
+                result.files_hashed,
+                result.files_reused,
                 len(result.duplicate_groups),
                 len(result.issues),
             )
@@ -195,7 +201,7 @@ def create_app(
         os.getenv("AUTO_SCAN_TIME", "02:00")
     )
     daily_scan_schedule = _parse_daily_scan_schedule(
-        os.getenv("DAILY_SCAN_SCHEDULE", "@daily")
+        os.getenv("AUTO_SCAN_SCHEDULE", "@daily")
     )
 
     database = Database(configured_database_path)

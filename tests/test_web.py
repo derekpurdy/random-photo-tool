@@ -153,7 +153,7 @@ def test_daily_scan_environment_starts_scheduler(
     photo_root.mkdir()
     monkeypatch.setenv("AUTO_SCAN_ENABLED", "true")
     monkeypatch.setenv("AUTO_SCAN_TIME", "03:15")
-    monkeypatch.setenv("DAILY_SCAN_SCHEDULE", "@weekly")
+    monkeypatch.setenv("AUTO_SCAN_SCHEDULE", "@weekly")
     scheduled_schedules: list[tuple[datetime_time, DailyScanSchedule]] = []
 
     async def fake_scheduler(
@@ -222,7 +222,12 @@ def test_manual_scan_returns_image_duplicate_results(tmp_path: Path) -> None:
     (photo_root / "one.png").write_bytes(image_bytes())
     (photo_root / "two.png").write_bytes(image_bytes())
     (photo_root / "not-an-image.txt").write_text("same bytes are not enough")
-    app = create_test_app(tmp_path, photo_root)
+    database_path = tmp_path / "config" / "test.sqlite3"
+    app = create_app(
+        photo_root=photo_root,
+        database_path=database_path,
+        scan_on_startup=False,
+    )
 
     with TestClient(app) as client:
         response = client.post("/api/scans")
@@ -253,6 +258,19 @@ def test_manual_scan_returns_image_duplicate_results(tmp_path: Path) -> None:
         assert preview.headers["content-type"] == "image/jpeg"
         assert Image.open(BytesIO(preview.content)).size == (8, 6)
 
+    restarted_app = create_app(
+        photo_root=photo_root,
+        database_path=database_path,
+        scan_on_startup=False,
+    )
+    with TestClient(restarted_app) as client:
+        client.post("/api/scans")
+        repeated_scan = wait_for_scan(client)
+
+    assert repeated_scan["status"] == "completed"
+    assert repeated_scan["files_hashed"] == 0
+    assert repeated_scan["files_reused"] == 2
+
 
 def test_duplicate_endpoint_returns_embedded_exif_metadata(
     tmp_path: Path,
@@ -276,6 +294,40 @@ def test_duplicate_endpoint_returns_embedded_exif_metadata(
     assert files[0]["keywords"] == ["family", "beach"]
     assert files[0]["latitude"] == pytest.approx(12.5)
     assert files[0]["longitude"] == pytest.approx(45.2583333333)
+
+
+def test_incremental_scan_refreshes_added_and_removed_images(
+    tmp_path: Path,
+) -> None:
+    photo_root = tmp_path / "photos"
+    photo_root.mkdir()
+    content = image_bytes()
+    first_path = photo_root / "one.png"
+    second_path = photo_root / "two.png"
+    first_path.write_bytes(content)
+    app = create_test_app(tmp_path, photo_root)
+
+    with TestClient(app) as client:
+        client.post("/api/scans")
+        first_scan = wait_for_scan(client)
+        assert first_scan["duplicate_groups"] == 0
+
+        second_path.write_bytes(content)
+        client.post("/api/scans")
+        second_scan = wait_for_scan(client)
+        assert second_scan["files_hashed"] == 2
+        assert second_scan["duplicate_groups"] == 1
+
+        second_path.unlink()
+        client.post("/api/scans")
+        third_scan = wait_for_scan(client)
+        groups = client.get(
+            f"/api/scans/{third_scan['id']}/duplicates"
+        ).json()["groups"]
+
+    assert third_scan["duplicate_groups"] == 0
+    assert groups == []
+    assert set(app.state.database.file_catalog(photo_root)) == {"one.png"}
 
 
 def test_home_page_has_github_repository_link_in_footer(tmp_path: Path) -> None:

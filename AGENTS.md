@@ -7,7 +7,7 @@
 - Compose runs without a photo mount by default; use `compose.photos.yaml` to
   mount an external photo directory.
 - Optional daily/weekly scans are controlled by `AUTO_SCAN_ENABLED`,
-  `DAILY_SCAN_SCHEDULE` (`@daily` or `@weekly`), and `AUTO_SCAN_TIME`
+  `AUTO_SCAN_SCHEDULE` (`@daily` or `@weekly`), and `AUTO_SCAN_TIME`
   (`HH:MM` in the container's `TZ` timezone); keep them disabled by default.
 - At startup, compare the resolved photo-root path and its filesystem
   device/inode with the saved identity. Clear saved scan results when that

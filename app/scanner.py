@@ -7,10 +7,10 @@ import stat
 import struct
 import warnings
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Mapping
 from xml.etree import ElementTree
 
 from defusedxml import ElementTree as SafeElementTree
@@ -55,6 +55,8 @@ class ScannedFile:
     keywords: tuple[str, ...]
     latitude: float | None
     longitude: float | None
+    changed_ns: int
+    sha256: str | None = None
 
 
 @dataclass(frozen=True)
@@ -77,14 +79,19 @@ class ScanResult:
     candidate_files: int
     duplicate_groups: tuple[DuplicateGroup, ...]
     issues: tuple[ScanIssue, ...]
+    files_reused: int = 0
+    catalog_files: tuple[ScannedFile, ...] = ()
+    observed_paths: tuple[str, ...] = ()
+    walk_complete: bool = False
 
 
-ProgressCallback = Callable[[str, int, int, int], None]
+ProgressCallback = Callable[[str, int, int, int, int], None]
 
 
 def scan_directory(
     root: Path,
     progress: ProgressCallback | None = None,
+    previous_files: Mapping[str, ScannedFile] | None = None,
 ) -> ScanResult:
     """Find duplicate images across the recursive root by size and SHA-256."""
     root = root.resolve()
@@ -93,7 +100,10 @@ def scan_directory(
 
     issues: list[ScanIssue] = []
     files_by_size: dict[int, list[ScannedFile]] = defaultdict(list)
+    files_by_path: dict[str, ScannedFile] = {}
+    observed_paths: set[str] = set()
     files_scanned = 0
+    walk_complete = True
 
     def relative_path(path: str | os.PathLike[str]) -> str:
         try:
@@ -102,6 +112,8 @@ def scan_directory(
             return str(path)
 
     def on_walk_error(error: OSError) -> None:
+        nonlocal walk_complete
+        walk_complete = False
         issues.append(
             ScanIssue(
                 path=relative_path(error.filename or root),
@@ -127,6 +139,7 @@ def scan_directory(
             try:
                 metadata = path.stat(follow_symlinks=False)
             except OSError as error:
+                walk_complete = False
                 issues.append(
                     ScanIssue(
                         path=relative_path(path),
@@ -135,91 +148,85 @@ def scan_directory(
                 )
                 continue
 
+            relative = relative_path(path)
+            if previous_files is not None and relative in previous_files:
+                observed_paths.add(relative)
             if not stat.S_ISREG(metadata.st_mode):
                 continue
 
-            try:
-                with warnings.catch_warnings():
-                    warnings.simplefilter("error", Image.DecompressionBombWarning)
-                    with Image.open(path) as image:
-                        image_format = image.format
-                        width, height = image.size
-                        image.verify()
-                    with Image.open(path) as image:
-                        try:
-                            capture_date, keywords, latitude, longitude = (
-                                _extract_image_metadata(image)
-                            )
-                        except (
-                            IndexError,
-                            OSError,
-                            SyntaxError,
-                            TypeError,
-                            ValueError,
-                            ZeroDivisionError,
-                            struct.error,
-                        ) as error:
-                            issues.append(
-                                ScanIssue(
-                                    path=relative_path(path),
-                                    message=f"Could not read image metadata: {error}",
+            cached = (
+                previous_files.get(relative)
+                if previous_files is not None
+                else None
+            )
+            if cached is not None and _matches_file_signature(cached, metadata):
+                scanned_file = (
+                    cached
+                    if cached.absolute_path == path
+                    else replace(cached, absolute_path=path)
+                )
+            else:
+                try:
+                    with warnings.catch_warnings():
+                        warnings.simplefilter(
+                            "error", Image.DecompressionBombWarning
+                        )
+                        with Image.open(path) as image:
+                            image_format = image.format
+                            width, height = image.size
+                            image.verify()
+                        with Image.open(path) as image:
+                            try:
+                                capture_date, keywords, latitude, longitude = (
+                                    _extract_image_metadata(image)
                                 )
+                            except (
+                                IndexError,
+                                OSError,
+                                SyntaxError,
+                                TypeError,
+                                ValueError,
+                                ZeroDivisionError,
+                                struct.error,
+                            ) as error:
+                                issues.append(
+                                    ScanIssue(
+                                        path=relative,
+                                        message=(
+                                            "Could not read image metadata: "
+                                            f"{error}"
+                                        ),
+                                    )
+                                )
+                                capture_date, keywords = None, ()
+                                latitude, longitude = None, None
+                except UnidentifiedImageError as error:
+                    if path.suffix.lower() in IMAGE_SUFFIXES:
+                        issues.append(
+                            ScanIssue(
+                                path=relative,
+                                message=f"Could not read image: {error}",
                             )
-                            capture_date, keywords = None, ()
-                            latitude, longitude = None, None
-            except UnidentifiedImageError as error:
-                if path.suffix.lower() in IMAGE_SUFFIXES:
+                        )
+                    continue
+                except (
+                    OSError,
+                    Image.DecompressionBombError,
+                    Image.DecompressionBombWarning,
+                ) as error:
                     issues.append(
                         ScanIssue(
-                            path=relative_path(path),
+                            path=relative,
                             message=f"Could not read image: {error}",
                         )
                     )
-                continue
-            except (
-                OSError,
-                Image.DecompressionBombError,
-                Image.DecompressionBombWarning,
-            ) as error:
-                issues.append(
-                    ScanIssue(
-                        path=relative_path(path),
-                        message=f"Could not read image: {error}",
-                    )
-                )
-                continue
+                    continue
 
-            if image_format is None:
-                continue
+                if image_format is None:
+                    continue
 
-            try:
-                current_metadata = path.stat(follow_symlinks=False)
-            except OSError as error:
-                issues.append(
-                    ScanIssue(
-                        path=relative_path(path),
-                        message=error.strerror or str(error),
-                    )
-                )
-                continue
-            if (
-                current_metadata.st_dev != metadata.st_dev
-                or current_metadata.st_ino != metadata.st_ino
-                or current_metadata.st_size != metadata.st_size
-                or current_metadata.st_mtime_ns != metadata.st_mtime_ns
-            ):
-                issues.append(
-                    ScanIssue(
-                        path=relative_path(path),
-                        message="File changed during scan; skipped.",
-                    )
-                )
-                continue
-
-            files_scanned += 1
-            files_by_size[metadata.st_size].append(
-                ScannedFile(
-                    path=relative_path(path),
+                scanned_file = ScannedFile(
+                    path=relative,
                     size_bytes=metadata.st_size,
                     modified_at=datetime.fromtimestamp(
                         metadata.st_mtime, timezone.utc
@@ -235,10 +242,34 @@ def scan_directory(
                     keywords=keywords,
                     latitude=latitude,
                     longitude=longitude,
+                    changed_ns=metadata.st_ctime_ns,
                 )
-            )
+
+            try:
+                current_metadata = path.stat(follow_symlinks=False)
+            except OSError as error:
+                walk_complete = False
+                issues.append(
+                    ScanIssue(
+                        path=relative,
+                        message=error.strerror or str(error),
+                    )
+                )
+                continue
+            if not _matches_file_signature(scanned_file, current_metadata):
+                issues.append(
+                    ScanIssue(
+                        path=relative,
+                        message="File changed during scan; skipped.",
+                    )
+                )
+                continue
+
+            files_scanned += 1
+            files_by_size[scanned_file.size_bytes].append(scanned_file)
+            files_by_path[relative] = scanned_file
             if progress is not None and files_scanned % 100 == 0:
-                progress("indexing", files_scanned, 0, 0)
+                progress("indexing", files_scanned, 0, 0, 0)
 
     candidates = [
         file
@@ -249,23 +280,37 @@ def scan_directory(
     candidates.sort(key=lambda file: file.path)
     candidate_files = len(candidates)
     files_hashed = 0
+    files_reused = 0
     files_by_hash: dict[tuple[int, str], list[ScannedFile]] = defaultdict(list)
 
     if progress is not None:
-        progress("hashing", files_scanned, 0, candidate_files)
+        progress("hashing", files_scanned, 0, 0, candidate_files)
 
     for file in candidates:
-        try:
-            digest = _hash_stable_file(file)
-        except (OSError, RuntimeError) as error:
-            issues.append(
-                ScanIssue(path=file.path, message=str(error))
-            )
+        if file.sha256 is not None:
+            digest = file.sha256
+            files_reused += 1
         else:
+            try:
+                digest = _hash_stable_file(file)
+            except (OSError, RuntimeError) as error:
+                issues.append(ScanIssue(path=file.path, message=str(error)))
+                digest = None
+                files_by_path.pop(file.path, None)
+            files_hashed += 1
+            if digest is not None:
+                file = replace(file, sha256=digest)
+                files_by_path[file.path] = file
+        if digest is not None:
             files_by_hash[(file.size_bytes, digest)].append(file)
-        files_hashed += 1
         if progress is not None:
-            progress("hashing", files_scanned, files_hashed, candidate_files)
+            progress(
+                "hashing",
+                files_scanned,
+                files_hashed,
+                files_reused,
+                candidate_files,
+            )
 
     duplicate_groups = tuple(
         DuplicateGroup(
@@ -279,9 +324,15 @@ def scan_directory(
     return ScanResult(
         files_scanned=files_scanned,
         files_hashed=files_hashed,
+        files_reused=files_reused,
         candidate_files=candidate_files,
         duplicate_groups=duplicate_groups,
         issues=tuple(issues),
+        catalog_files=tuple(
+            files_by_path[path] for path in sorted(files_by_path)
+        ),
+        observed_paths=tuple(sorted(observed_paths)),
+        walk_complete=walk_complete,
     )
 
 
@@ -296,13 +347,21 @@ def _hash_stable_file(file: ScannedFile) -> str:
 
 
 def _ensure_unchanged(file: ScannedFile, metadata: os.stat_result) -> None:
-    if (
-        metadata.st_dev != file.device
-        or metadata.st_ino != file.inode
-        or metadata.st_size != file.size_bytes
-        or metadata.st_mtime_ns != file.modified_ns
-    ):
+    if not _matches_file_signature(file, metadata):
         raise RuntimeError("File changed during scan; skipped.")
+
+
+def _matches_file_signature(
+    file: ScannedFile,
+    metadata: os.stat_result,
+) -> bool:
+    return (
+        file.device == metadata.st_dev
+        and file.inode == metadata.st_ino
+        and file.size_bytes == metadata.st_size
+        and file.modified_ns == metadata.st_mtime_ns
+        and file.changed_ns == metadata.st_ctime_ns
+    )
 
 
 def _extract_image_metadata(

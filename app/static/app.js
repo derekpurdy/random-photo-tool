@@ -238,15 +238,17 @@ async function refreshStatus() {
 
   if (scan.status === "running") {
     const candidateCount = scan.candidate_files;
+    const comparedCount = scan.files_hashed + scan.files_reused;
     const percentage =
       candidateCount > 0
-        ? Math.min(100, (scan.files_hashed / candidateCount) * 100)
+        ? Math.min(100, (comparedCount / candidateCount) * 100)
         : 0;
     progressBar.style.width = `${percentage}%`;
     const phase =
       scan.phase === "indexing"
         ? `Checked ${scan.files_scanned.toLocaleString()} images so far.`
-        : `Compared ${scan.files_hashed.toLocaleString()} of ${candidateCount.toLocaleString()} possible matches.`;
+        : `Compared ${comparedCount.toLocaleString()} of ${candidateCount.toLocaleString()} possible matches; ` +
+          `reused ${scan.files_reused.toLocaleString()} cached hashes.`;
     setStatus("running", phase);
     results.replaceChildren();
     resultCount.textContent = "Scanning";

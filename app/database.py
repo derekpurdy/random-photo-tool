@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
-from app.scanner import ScanResult
+from app.scanner import ScannedFile, ScanResult
 
 
 class Database:
@@ -26,6 +26,7 @@ class Database:
                     completed_at TEXT,
                     files_scanned INTEGER NOT NULL DEFAULT 0,
                     files_hashed INTEGER NOT NULL DEFAULT 0,
+                    files_reused INTEGER NOT NULL DEFAULT 0,
                     candidate_files INTEGER NOT NULL DEFAULT 0,
                     duplicate_groups INTEGER NOT NULL DEFAULT 0,
                     duplicate_files INTEGER NOT NULL DEFAULT 0,
@@ -72,8 +73,38 @@ class Database:
                     device INTEGER NOT NULL,
                     inode INTEGER NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS photo_file_catalog (
+                    path TEXT PRIMARY KEY,
+                    size_bytes INTEGER NOT NULL,
+                    modified_at TEXT NOT NULL,
+                    modified_ns INTEGER NOT NULL,
+                    changed_ns INTEGER NOT NULL,
+                    device INTEGER NOT NULL,
+                    inode INTEGER NOT NULL,
+                    image_format TEXT NOT NULL,
+                    width INTEGER NOT NULL,
+                    height INTEGER NOT NULL,
+                    capture_date TEXT,
+                    keywords_json TEXT NOT NULL DEFAULT '[]',
+                    latitude REAL,
+                    longitude REAL,
+                    sha256 TEXT,
+                    last_seen_scan_id INTEGER NOT NULL
+                        REFERENCES scans(id) ON DELETE CASCADE
+                );
                 """
             )
+            scan_columns = {
+                row["name"] for row in connection.execute("PRAGMA table_info(scans)")
+            }
+            if "files_reused" not in scan_columns:
+                connection.execute(
+                    """
+                    ALTER TABLE scans
+                    ADD COLUMN files_reused INTEGER NOT NULL DEFAULT 0
+                    """
+                )
             duplicate_file_columns = {
                 row["name"]
                 for row in connection.execute(
@@ -161,12 +192,41 @@ class Database:
             ).fetchone()
         return dict(row)
 
+    def file_catalog(self, photo_root: Path) -> dict[str, ScannedFile]:
+        root = photo_root.resolve()
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM photo_file_catalog"
+            ).fetchall()
+        return {
+            row["path"]: ScannedFile(
+                path=row["path"],
+                size_bytes=row["size_bytes"],
+                modified_at=row["modified_at"],
+                absolute_path=root / row["path"],
+                device=row["device"],
+                inode=row["inode"],
+                modified_ns=row["modified_ns"],
+                image_format=row["image_format"],
+                width=row["width"],
+                height=row["height"],
+                capture_date=row["capture_date"],
+                keywords=tuple(json.loads(row["keywords_json"])),
+                latitude=row["latitude"],
+                longitude=row["longitude"],
+                changed_ns=row["changed_ns"],
+                sha256=row["sha256"],
+            )
+            for row in rows
+        }
+
     def update_progress(
         self,
         scan_id: int,
         phase: str,
         files_scanned: int,
         files_hashed: int,
+        files_reused: int,
         candidate_files: int,
     ) -> None:
         with self._connect() as connection:
@@ -174,10 +234,17 @@ class Database:
                 """
                 UPDATE scans
                 SET phase = ?, files_scanned = ?, files_hashed = ?,
-                    candidate_files = ?
+                    files_reused = ?, candidate_files = ?
                 WHERE id = ? AND status = 'running'
                 """,
-                (phase, files_scanned, files_hashed, candidate_files, scan_id),
+                (
+                    phase,
+                    files_scanned,
+                    files_hashed,
+                    files_reused,
+                    candidate_files,
+                    scan_id,
+                ),
             )
 
     def complete_scan(
@@ -190,6 +257,79 @@ class Database:
             len(group.files) - 1 for group in result.duplicate_groups
         )
         with self._connect() as connection:
+            connection.executemany(
+                """
+                INSERT INTO photo_file_catalog (
+                    path, size_bytes, modified_at, modified_ns, changed_ns,
+                    device, inode, image_format, width, height, capture_date,
+                    keywords_json, latitude, longitude, sha256, last_seen_scan_id
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(path) DO UPDATE SET
+                    size_bytes = excluded.size_bytes,
+                    modified_at = excluded.modified_at,
+                    modified_ns = excluded.modified_ns,
+                    changed_ns = excluded.changed_ns,
+                    device = excluded.device,
+                    inode = excluded.inode,
+                    image_format = excluded.image_format,
+                    width = excluded.width,
+                    height = excluded.height,
+                    capture_date = excluded.capture_date,
+                    keywords_json = excluded.keywords_json,
+                    latitude = excluded.latitude,
+                    longitude = excluded.longitude,
+                    sha256 = excluded.sha256,
+                    last_seen_scan_id = excluded.last_seen_scan_id
+                """,
+                [
+                    (
+                        file.path,
+                        file.size_bytes,
+                        file.modified_at,
+                        file.modified_ns,
+                        file.changed_ns,
+                        file.device,
+                        file.inode,
+                        file.image_format,
+                        file.width,
+                        file.height,
+                        file.capture_date,
+                        json.dumps(file.keywords, ensure_ascii=False),
+                        file.latitude,
+                        file.longitude,
+                        file.sha256,
+                        scan_id,
+                    )
+                    for file in result.catalog_files
+                ],
+            )
+            if result.walk_complete:
+                connection.execute(
+                    "DELETE FROM photo_file_catalog WHERE last_seen_scan_id != ?",
+                    (scan_id,),
+                )
+            elif result.observed_paths:
+                connection.execute(
+                    """
+                    CREATE TEMP TABLE observed_photo_paths (
+                        path TEXT PRIMARY KEY
+                    )
+                    """
+                )
+                connection.executemany(
+                    "INSERT INTO observed_photo_paths (path) VALUES (?)",
+                    [(path,) for path in result.observed_paths],
+                )
+                connection.execute(
+                    """
+                    DELETE FROM photo_file_catalog
+                    WHERE path IN (SELECT path FROM observed_photo_paths)
+                        AND last_seen_scan_id != ?
+                    """,
+                    (scan_id,),
+                )
+
             for group in result.duplicate_groups:
                 cursor = connection.execute(
                     """
@@ -242,7 +382,7 @@ class Database:
                 UPDATE scans
                 SET status = 'completed', phase = 'completed',
                     completed_at = ?, files_scanned = ?, files_hashed = ?,
-                    candidate_files = ?, duplicate_groups = ?,
+                    files_reused = ?, candidate_files = ?, duplicate_groups = ?,
                     duplicate_files = ?, error_count = ?
                 WHERE id = ?
                 """,
@@ -250,6 +390,7 @@ class Database:
                     completed_at,
                     result.files_scanned,
                     result.files_hashed,
+                    result.files_reused,
                     result.candidate_files,
                     len(result.duplicate_groups),
                     duplicate_file_count,

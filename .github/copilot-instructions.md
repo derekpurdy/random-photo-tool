@@ -19,7 +19,7 @@ duplicate images in a browser UI.
   `compose.photos.yaml` adds an external photo bind mount. Bind the web port
   to localhost by default.
 - Scheduled scans are optional and disabled by default. Use
-  `AUTO_SCAN_ENABLED`, `DAILY_SCAN_SCHEDULE` (`@daily` or `@weekly`), and
+  `AUTO_SCAN_ENABLED`, `AUTO_SCAN_SCHEDULE` (`@daily` or `@weekly`), and
   `AUTO_SCAN_TIME` (`HH:MM`, interpreted in container timezone `TZ`) to
   configure them.
 - Compare the resolved photo-root path and its filesystem device/inode with

@@ -10,6 +10,7 @@
 
 - Show EXIF capture dates, embedded keywords, and GPS coordinates on
   duplicate comparison cards.
+- Reuse cached image metadata and hashes for unchanged files during rescans.
 - Add optional daily and weekly scans with configurable time and container
   timezone.
 - Add a GitHub repository link to the main page footer.
@@ -24,3 +25,4 @@
 
 - Rename `DAILY_SCAN_ENABLED` to `AUTO_SCAN_ENABLED` for scheduled scans.
 - Rename `DAILY_SCAN_TIME` to `AUTO_SCAN_TIME` for consistency.
+- Rename `DAILY_SCAN_SCHEDULE` to `AUTO_SCAN_SCHEDULE`.

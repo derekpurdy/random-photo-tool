@@ -18,5 +18,13 @@ applyTo: 'app/**/*.py, tests/**/*.py'
   before starting a scheduled scan.
 - Keep scans read-only. Do not add automatic deletion, bulk deletion, or
   arbitrary path-based file operations.
+- Maintain the incremental scan catalog for all readable images. Reuse
+  metadata and hashes only when device, inode, size, modification time, and
+  change time match the saved file signature.
+- Remove unseen catalog entries only after a complete directory walk. If
+  traversal or file-stat errors make the walk incomplete, preserve unseen
+  entries until a later complete scan.
+- Clear the incremental catalog when the photo-root identity changes. Keep
+  duplicate results scoped to the current scan, not stale catalog entries.
 - Surface unreadable or changed files as scan issues or explicit API errors.
 - Cover scanner filtering and deletion safety with focused tests.

@@ -19,6 +19,8 @@ support enabled through `pillow-heif`.
 - Recursive scan of image files across all folders under `/media/photos`
 - Scan automatically on startup and manually from the web page
 - Duplicate groups based on matching file size and SHA-256 checksum
+- Incremental rescans that reuse cached metadata and hashes for unchanged
+  images
 - Image previews and details including format, dimensions, path, size,
   modified time, EXIF capture date, embedded keywords, and GPS coordinates
 - Explicitly confirmed removal of a selected duplicate image
@@ -61,7 +63,7 @@ docker compose -f compose.yaml -f compose.photos.yaml up --build -d
 | `PGID` | `1000` | Group ID used when building the container image. |
 | `SCAN_ON_STARTUP` | `true` | Run a scan when the app starts. |
 | `AUTO_SCAN_ENABLED` | `false` | Enable automatic scheduled scans. |
-| `DAILY_SCAN_SCHEDULE` | `@daily` | Schedule frequency: `@daily` or `@weekly` (every Sunday). |
+| `AUTO_SCAN_SCHEDULE` | `@daily` | Schedule frequency: `@daily` or `@weekly` (every Sunday). |
 | `AUTO_SCAN_TIME` | `02:00` | Scheduled scan time in 24-hour `HH:MM` format, in the container timezone. |
 | `TZ` | `Etc/UTC` | Container timezone used by scheduled scans; use an IANA timezone such as `America/Toronto`. |
 | `PHOTO_ROOT` | `/media/photos` | Container directory to scan. Compose sets this; if the default mount is absent, the app uses `/data/photos`. |
@@ -78,6 +80,13 @@ Comparison cards show an image's capture date from EXIF, embedded keywords
 from EXIF, IPTC, and XMP metadata, and GPS coordinates when present. Missing
 metadata is shown as **Not recorded**. Coordinates are displayed directly;
 the app does not reverse-geocode locations.
+
+The first scan after upgrading builds a catalog of all readable images.
+Subsequent scans still walk the directories to detect additions and removals,
+but skip reopening unchanged images and reuse cached hashes. Cache validity
+uses the file's device, inode, size, modification time, and change time. As
+with any stat-based cache, content changes that preserve all of those values
+may not be detected until the file's signature changes.
 
 If a scan is already running at the scheduled time, the scheduled scan starts
 after it finishes.
@@ -104,7 +113,7 @@ database under `/config`, and runs as Unraid's common `nobody:users` IDs
 inside the container. Adjust the host paths and permissions to match your
 shares. The photo path must be writable for confirmed deletions.
 Scheduled scans can be enabled with `AUTO_SCAN_ENABLED` and configured using
-`DAILY_SCAN_SCHEDULE`, `AUTO_SCAN_TIME`, and the `TZ` timezone variable.
+`AUTO_SCAN_SCHEDULE`, `AUTO_SCAN_TIME`, and the `TZ` timezone variable.
 
 The GHCR package must be public for Unraid to pull it without registry
 credentials. If it remains private, configure GHCR authentication in Unraid.
