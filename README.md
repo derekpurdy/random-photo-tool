@@ -19,8 +19,8 @@ support enabled through `pillow-heif`.
 - Recursive scan of image files across all folders under `/media/photos`
 - Scan automatically on startup and manually from the web page
 - Duplicate groups based on matching file size and SHA-256 checksum
-- Image previews and details including format, dimensions, path, size, and
-  modified time
+- Image previews and details including format, dimensions, path, size,
+  modified time, EXIF capture date, embedded keywords, and GPS coordinates
 - Explicitly confirmed removal of a selected duplicate image
 - Progress, scan summaries, and warnings for unreadable or changing files
 - SQLite-backed scan status and results stored in the local `config/` directory
@@ -73,6 +73,11 @@ Compose maps `PUID` and `PGID` to the Docker build arguments `APP_UID` and
 The app scans on startup by default. Click **Scan photos** to run another
 scan. Set `SCAN_ON_STARTUP=false` in `.env` to disable the startup scan.
 Scan data is stored in `config/random-photo-tool.sqlite3`.
+
+Comparison cards show an image's capture date from EXIF, embedded keywords
+from EXIF, IPTC, and XMP metadata, and GPS coordinates when present. Missing
+metadata is shown as **Not recorded**. Coordinates are displayed directly;
+the app does not reverse-geocode locations.
 
 If a scan is already running at the scheduled time, the scheduled scan starts
 after it finishes.
@@ -141,7 +146,8 @@ docker pull ghcr.io/derekpurdy/random-photo-tool:latest
 
 - `GET /api/scans/latest` returns the latest scan status and summary.
 - `POST /api/scans` starts a scan, or returns `409` if one is already running.
-- `GET /api/scans/{scan_id}/duplicates` returns duplicate groups.
+- `GET /api/scans/{scan_id}/duplicates` returns duplicate groups and per-file
+  capture dates, embedded keywords, and GPS coordinates when available.
 - `GET /api/scans/{scan_id}/issues` returns paths that could not be checked.
 - `GET /api/scans/{scan_id}/files/{file_id}/preview` serves a generated preview
   for an image in a duplicate group.

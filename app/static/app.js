@@ -61,6 +61,27 @@ function makeDetail(label, value, className = "") {
   return wrapper;
 }
 
+function makeKeywordDetail(keywords) {
+  const wrapper = document.createElement("div");
+  wrapper.className = "file-detail keyword-detail";
+  const term = document.createElement("dt");
+  term.textContent = "Keywords";
+  const description = document.createElement("dd");
+  if (keywords.length === 0) {
+    description.textContent = "Not recorded";
+  } else {
+    description.className = "keyword-list";
+    for (const keyword of keywords) {
+      const tag = document.createElement("span");
+      tag.className = "keyword-tag";
+      tag.textContent = keyword;
+      description.append(tag);
+    }
+  }
+  wrapper.append(term, description);
+  return wrapper;
+}
+
 function renderGroups(groups, scanId) {
   results.replaceChildren();
   resultCount.textContent = `${groups.length} ${
@@ -136,6 +157,14 @@ function renderGroups(groups, scanId) {
         makeDetail("Dimensions", `${file.width} × ${file.height} px`),
         makeDetail("File size", formatBytes(group.size_bytes)),
         makeDetail("Modified", formatDate(file.modified_at)),
+        makeDetail("Captured", file.capture_date || "Not recorded"),
+        makeKeywordDetail(file.keywords),
+        makeDetail(
+          "Location",
+          file.latitude == null || file.longitude == null
+            ? "Not recorded"
+            : `${file.latitude.toFixed(5)}, ${file.longitude.toFixed(5)}`,
+        ),
       );
 
       const deleteButton = document.createElement("button");

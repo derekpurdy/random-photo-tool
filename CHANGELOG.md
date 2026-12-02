@@ -8,6 +8,8 @@
 
 ### Added
 
+- Show EXIF capture dates, embedded keywords, and GPS coordinates on
+  duplicate comparison cards.
 - Add optional daily and weekly scans with configurable time and container
   timezone.
 - Add a GitHub repository link to the main page footer.

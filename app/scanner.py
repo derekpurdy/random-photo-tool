@@ -1,16 +1,21 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 import stat
+import struct
 import warnings
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
+from xml.etree import ElementTree
 
-from PIL import Image, UnidentifiedImageError
+from defusedxml import ElementTree as SafeElementTree
+from defusedxml.common import DefusedXmlException
+from PIL import ExifTags, Image, IptcImagePlugin, UnidentifiedImageError
 from pillow_heif import register_heif_opener
 
 register_heif_opener()
@@ -46,6 +51,10 @@ class ScannedFile:
     image_format: str
     width: int
     height: int
+    capture_date: str | None
+    keywords: tuple[str, ...]
+    latitude: float | None
+    longitude: float | None
 
 
 @dataclass(frozen=True)
@@ -136,6 +145,28 @@ def scan_directory(
                         image_format = image.format
                         width, height = image.size
                         image.verify()
+                    with Image.open(path) as image:
+                        try:
+                            capture_date, keywords, latitude, longitude = (
+                                _extract_image_metadata(image)
+                            )
+                        except (
+                            IndexError,
+                            OSError,
+                            SyntaxError,
+                            TypeError,
+                            ValueError,
+                            ZeroDivisionError,
+                            struct.error,
+                        ) as error:
+                            issues.append(
+                                ScanIssue(
+                                    path=relative_path(path),
+                                    message=f"Could not read image metadata: {error}",
+                                )
+                            )
+                            capture_date, keywords = None, ()
+                            latitude, longitude = None, None
             except UnidentifiedImageError as error:
                 if path.suffix.lower() in IMAGE_SUFFIXES:
                     issues.append(
@@ -200,6 +231,10 @@ def scan_directory(
                     image_format=image_format,
                     width=width,
                     height=height,
+                    capture_date=capture_date,
+                    keywords=keywords,
+                    latitude=latitude,
+                    longitude=longitude,
                 )
             )
             if progress is not None and files_scanned % 100 == 0:
@@ -268,3 +303,142 @@ def _ensure_unchanged(file: ScannedFile, metadata: os.stat_result) -> None:
         or metadata.st_mtime_ns != file.modified_ns
     ):
         raise RuntimeError("File changed during scan; skipped.")
+
+
+def _extract_image_metadata(
+    image: Image.Image,
+) -> tuple[str | None, tuple[str, ...], float | None, float | None]:
+    exif = image.getexif()
+    capture_date = _extract_capture_date(exif)
+    keywords = _extract_exif_keywords(exif)
+    keywords.extend(_extract_iptc_keywords(image))
+    keywords.extend(_extract_xmp_keywords(image))
+    latitude, longitude = _extract_gps_coordinates(exif)
+
+    unique_keywords: list[str] = []
+    seen_keywords: set[str] = set()
+    for keyword in keywords:
+        normalized = keyword.strip()
+        key = normalized.casefold()
+        if normalized and key not in seen_keywords:
+            unique_keywords.append(normalized)
+            seen_keywords.add(key)
+
+    return capture_date, tuple(unique_keywords), latitude, longitude
+
+
+def _extract_capture_date(exif: Image.Exif) -> str | None:
+    try:
+        exif_ifd = exif.get_ifd(ExifTags.IFD.Exif)
+    except (OSError, ValueError, struct.error):
+        exif_ifd = {}
+
+    capture_date = None
+    for tag in (36867, 36868, 306):
+        capture_date = _metadata_text(exif_ifd.get(tag)) or _metadata_text(
+            exif.get(tag)
+        )
+        if capture_date:
+            break
+    if capture_date is None:
+        return None
+
+    offset = _metadata_text(exif_ifd.get(36881))
+    if offset and len(offset) == 6 and offset[0] in "+-" and offset[3] == ":":
+        return f"{capture_date} {offset}"
+    return capture_date
+
+
+def _extract_exif_keywords(exif: Image.Exif) -> list[str]:
+    value = exif.get(40094)
+    if isinstance(value, bytes):
+        text = value.decode("utf-16le", errors="replace")
+    else:
+        text = _metadata_text(value) or ""
+    return [keyword for keyword in text.strip("\x00").split(";")]
+
+
+def _extract_iptc_keywords(image: Image.Image) -> list[str]:
+    try:
+        iptc = IptcImagePlugin.getiptcinfo(image) or {}
+    except (IndexError, KeyError, OSError, SyntaxError, ValueError):
+        return []
+
+    value = iptc.get((2, 25), [])
+    values = value if isinstance(value, list) else [value]
+    encoding = "utf-8" if iptc.get((1, 90)) == b"\x1b%G" else "latin-1"
+    keywords: list[str] = []
+    for item in values:
+        if isinstance(item, bytes):
+            keywords.append(item.decode(encoding, errors="replace"))
+        elif isinstance(item, str):
+            keywords.append(item)
+    return keywords
+
+
+def _extract_xmp_keywords(image: Image.Image) -> list[str]:
+    xmp_data = image.info.get("xmp")
+    if not isinstance(xmp_data, bytes):
+        return []
+    try:
+        xmp = SafeElementTree.fromstring(xmp_data.rstrip(b"\x00 "))
+    except (DefusedXmlException, ElementTree.ParseError, OSError, ValueError):
+        return []
+
+    dc_subject = "{http://purl.org/dc/elements/1.1/}subject"
+    rdf_item = "{http://www.w3.org/1999/02/22-rdf-syntax-ns#}li"
+    return [
+        item.text
+        for subject in xmp.iter(dc_subject)
+        for item in subject.iter(rdf_item)
+        if item.text
+    ]
+
+
+def _extract_gps_coordinates(
+    exif: Image.Exif,
+) -> tuple[float | None, float | None]:
+    try:
+        gps = exif.get_ifd(ExifTags.IFD.GPSInfo)
+    except (OSError, ValueError, struct.error):
+        return None, None
+
+    latitude = _coordinate(gps.get(2), gps.get(1), {"N": 1, "S": -1})
+    longitude = _coordinate(gps.get(4), gps.get(3), {"E": 1, "W": -1})
+    return latitude, longitude
+
+
+def _coordinate(
+    values: object,
+    reference: object,
+    directions: dict[str, int],
+) -> float | None:
+    reference_text = _metadata_text(reference)
+    if reference_text not in directions or not isinstance(values, (tuple, list)):
+        return None
+    if len(values) != 3:
+        return None
+
+    try:
+        degrees, minutes, seconds = (float(value) for value in values)
+    except (TypeError, ValueError, ZeroDivisionError, OverflowError):
+        return None
+    if not all(math.isfinite(value) for value in (degrees, minutes, seconds)):
+        return None
+    if degrees < 0 or not 0 <= minutes < 60 or not 0 <= seconds < 60:
+        return None
+
+    coordinate = degrees + minutes / 60 + seconds / 3600
+    limit = 90 if reference_text in {"N", "S"} else 180
+    if coordinate > limit:
+        return None
+    return coordinate * directions[reference_text]
+
+
+def _metadata_text(value: object) -> str | None:
+    if isinstance(value, bytes):
+        value = value.decode("utf-8", errors="replace")
+    if isinstance(value, str):
+        text = value.strip().strip("\x00")
+        return text or None
+    return None

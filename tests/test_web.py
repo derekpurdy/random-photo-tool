@@ -25,6 +25,23 @@ def image_bytes(color: tuple[int, int, int] = (12, 34, 56)) -> bytes:
     return output.getvalue()
 
 
+def image_bytes_with_exif_metadata() -> bytes:
+    exif = Image.Exif()
+    exif[34665] = {36867: "2024:05:06 07:08:09"}
+    exif[40094] = "family;beach".encode("utf-16le")
+    exif[34853] = {
+        1: "N",
+        2: (12, 30, 0),
+        3: "E",
+        4: (45, 15, 30),
+    }
+    output = BytesIO()
+    Image.new("RGB", (8, 6), color=(12, 34, 56)).save(
+        output, format="JPEG", exif=exif
+    )
+    return output.getvalue()
+
+
 def wait_for_scan(client: TestClient) -> dict[str, object]:
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
@@ -224,6 +241,10 @@ def test_manual_scan_returns_image_duplicate_results(tmp_path: Path) -> None:
         assert files[0]["image_format"] == "PNG"
         assert files[0]["width"] == 8
         assert files[0]["height"] == 6
+        assert files[0]["capture_date"] is None
+        assert files[0]["keywords"] == []
+        assert files[0]["latitude"] is None
+        assert files[0]["longitude"] is None
 
         preview = client.get(
             f"/api/scans/{scan_id}/files/{files[0]['id']}/preview"
@@ -231,6 +252,30 @@ def test_manual_scan_returns_image_duplicate_results(tmp_path: Path) -> None:
         assert preview.status_code == 200
         assert preview.headers["content-type"] == "image/jpeg"
         assert Image.open(BytesIO(preview.content)).size == (8, 6)
+
+
+def test_duplicate_endpoint_returns_embedded_exif_metadata(
+    tmp_path: Path,
+) -> None:
+    photo_root = tmp_path / "photos"
+    photo_root.mkdir()
+    content = image_bytes_with_exif_metadata()
+    (photo_root / "one.jpg").write_bytes(content)
+    (photo_root / "two.jpg").write_bytes(content)
+    app = create_test_app(tmp_path, photo_root)
+
+    with TestClient(app) as client:
+        client.post("/api/scans")
+        scan = wait_for_scan(client)
+        groups = client.get(
+            f"/api/scans/{scan['id']}/duplicates"
+        ).json()["groups"]
+
+    files = groups[0]["files"]
+    assert files[0]["capture_date"] == "2024:05:06 07:08:09"
+    assert files[0]["keywords"] == ["family", "beach"]
+    assert files[0]["latitude"] == pytest.approx(12.5)
+    assert files[0]["longitude"] == pytest.approx(45.2583333333)
 
 
 def test_home_page_has_github_repository_link_in_footer(tmp_path: Path) -> None:

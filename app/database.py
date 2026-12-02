@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
@@ -51,6 +52,10 @@ class Database:
                     image_format TEXT NOT NULL,
                     width INTEGER NOT NULL,
                     height INTEGER NOT NULL,
+                    capture_date TEXT,
+                    keywords_json TEXT NOT NULL DEFAULT '[]',
+                    latitude REAL,
+                    longitude REAL,
                     deleted_at TEXT
                 );
 
@@ -69,6 +74,23 @@ class Database:
                 );
                 """
             )
+            duplicate_file_columns = {
+                row["name"]
+                for row in connection.execute(
+                    "PRAGMA table_info(duplicate_files)"
+                )
+            }
+            metadata_columns = (
+                ("capture_date", "TEXT"),
+                ("keywords_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("latitude", "REAL"),
+                ("longitude", "REAL"),
+            )
+            for name, column_type in metadata_columns:
+                if name not in duplicate_file_columns:
+                    connection.execute(
+                        f"ALTER TABLE duplicate_files ADD COLUMN {name} {column_type}"
+                    )
 
     def update_photo_root_identity(
         self,
@@ -180,9 +202,10 @@ class Database:
                     """
                     INSERT INTO duplicate_files (
                         group_id, path, modified_at, modified_ns, device, inode,
-                        image_format, width, height
+                        image_format, width, height, capture_date, keywords_json,
+                        latitude, longitude
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     [
                         (
@@ -195,6 +218,10 @@ class Database:
                             file.image_format,
                             file.width,
                             file.height,
+                            file.capture_date,
+                            json.dumps(file.keywords, ensure_ascii=False),
+                            file.latitude,
+                            file.longitude,
                         )
                         for file in group.files
                     ],
@@ -275,6 +302,8 @@ class Database:
                     """
                     SELECT files.id, files.path, files.modified_at,
                         files.image_format, files.width, files.height,
+                        files.capture_date, files.keywords_json,
+                        files.latitude, files.longitude,
                         groups.size_bytes
                     FROM duplicate_files AS files
                     JOIN duplicate_groups AS groups ON groups.id = files.group_id
@@ -283,11 +312,18 @@ class Database:
                     """,
                     (group["id"],),
                 ).fetchall()
+                file_results = []
+                for file in files:
+                    file_result = dict(file)
+                    file_result["keywords"] = json.loads(
+                        file_result.pop("keywords_json")
+                    )
+                    file_results.append(file_result)
                 results.append(
                     {
                         "size_bytes": group["size_bytes"],
                         "sha256": group["sha256"],
-                        "files": [dict(file) for file in files],
+                        "files": file_results,
                     }
                 )
         return results

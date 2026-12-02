@@ -435,6 +435,21 @@ h1 span {
   font-weight: 620;
 }
 
+.keyword-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.keyword-tag {
+  padding: 3px 7px;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--accent);
+  font-size: 0.67rem;
+  font-weight: 650;
+}
+
 .delete-button {
   width: 100%;
   min-height: 39px;
