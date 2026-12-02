@@ -83,6 +83,8 @@ def test_home_page_has_github_repository_link_in_footer(tmp_path: Path) -> None:
     assert response.status_code == 200
     assert 'href="https://github.com/derekpurdy/random-photo-tool"' in response.text
     assert 'aria-label="View Random Photo Tool on GitHub"' in response.text
+    assert 'width="16"' in response.text
+    assert 'height="16"' in response.text
 
 
 def test_startup_uses_container_local_directory_when_default_mount_is_missing(
