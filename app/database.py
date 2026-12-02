@@ -1,0 +1,341 @@
+from __future__ import annotations
+
+import sqlite3
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Iterator
+
+from app.scanner import ScanResult
+
+
+class Database:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def initialize(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self._connect() as connection:
+            connection.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS scans (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    status TEXT NOT NULL,
+                    phase TEXT NOT NULL,
+                    started_at TEXT NOT NULL,
+                    completed_at TEXT,
+                    files_scanned INTEGER NOT NULL DEFAULT 0,
+                    files_hashed INTEGER NOT NULL DEFAULT 0,
+                    candidate_files INTEGER NOT NULL DEFAULT 0,
+                    duplicate_groups INTEGER NOT NULL DEFAULT 0,
+                    duplicate_files INTEGER NOT NULL DEFAULT 0,
+                    error_count INTEGER NOT NULL DEFAULT 0,
+                    error_message TEXT
+                );
+
+                CREATE TABLE IF NOT EXISTS duplicate_groups (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    scan_id INTEGER NOT NULL REFERENCES scans(id) ON DELETE CASCADE,
+                    size_bytes INTEGER NOT NULL,
+                    sha256 TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS duplicate_files (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    group_id INTEGER NOT NULL
+                        REFERENCES duplicate_groups(id) ON DELETE CASCADE,
+                    path TEXT NOT NULL,
+                    modified_at TEXT NOT NULL,
+                    modified_ns INTEGER NOT NULL,
+                    device INTEGER NOT NULL,
+                    inode INTEGER NOT NULL,
+                    image_format TEXT NOT NULL,
+                    width INTEGER NOT NULL,
+                    height INTEGER NOT NULL,
+                    deleted_at TEXT
+                );
+
+                CREATE TABLE IF NOT EXISTS scan_issues (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    scan_id INTEGER NOT NULL REFERENCES scans(id) ON DELETE CASCADE,
+                    path TEXT NOT NULL,
+                    message TEXT NOT NULL
+                );
+                """
+            )
+
+    def mark_running_scans_interrupted(self, completed_at: str) -> None:
+        with self._connect() as connection:
+            connection.execute(
+                """
+                UPDATE scans
+                SET status = 'interrupted', phase = 'interrupted',
+                    completed_at = ?, error_message = ?
+                WHERE status = 'running'
+                """,
+                (completed_at, "The application restarted during this scan."),
+            )
+
+    def create_scan(self, started_at: str) -> dict[str, Any]:
+        with self._connect() as connection:
+            cursor = connection.execute(
+                """
+                INSERT INTO scans (status, phase, started_at)
+                VALUES ('running', 'starting', ?)
+                """,
+                (started_at,),
+            )
+            row = connection.execute(
+                "SELECT * FROM scans WHERE id = ?", (cursor.lastrowid,)
+            ).fetchone()
+        return dict(row)
+
+    def update_progress(
+        self,
+        scan_id: int,
+        phase: str,
+        files_scanned: int,
+        files_hashed: int,
+        candidate_files: int,
+    ) -> None:
+        with self._connect() as connection:
+            connection.execute(
+                """
+                UPDATE scans
+                SET phase = ?, files_scanned = ?, files_hashed = ?,
+                    candidate_files = ?
+                WHERE id = ? AND status = 'running'
+                """,
+                (phase, files_scanned, files_hashed, candidate_files, scan_id),
+            )
+
+    def complete_scan(
+        self,
+        scan_id: int,
+        result: ScanResult,
+        completed_at: str,
+    ) -> None:
+        duplicate_file_count = sum(
+            len(group.files) - 1 for group in result.duplicate_groups
+        )
+        with self._connect() as connection:
+            for group in result.duplicate_groups:
+                cursor = connection.execute(
+                    """
+                    INSERT INTO duplicate_groups (scan_id, size_bytes, sha256)
+                    VALUES (?, ?, ?)
+                    """,
+                    (scan_id, group.size_bytes, group.sha256),
+                )
+                connection.executemany(
+                    """
+                    INSERT INTO duplicate_files (
+                        group_id, path, modified_at, modified_ns, device, inode,
+                        image_format, width, height
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    [
+                        (
+                            cursor.lastrowid,
+                            file.path,
+                            file.modified_at,
+                            file.modified_ns,
+                            file.device,
+                            file.inode,
+                            file.image_format,
+                            file.width,
+                            file.height,
+                        )
+                        for file in group.files
+                    ],
+                )
+
+            connection.executemany(
+                """
+                INSERT INTO scan_issues (scan_id, path, message)
+                VALUES (?, ?, ?)
+                """,
+                [
+                    (scan_id, issue.path, issue.message)
+                    for issue in result.issues
+                ],
+            )
+            connection.execute(
+                """
+                UPDATE scans
+                SET status = 'completed', phase = 'completed',
+                    completed_at = ?, files_scanned = ?, files_hashed = ?,
+                    candidate_files = ?, duplicate_groups = ?,
+                    duplicate_files = ?, error_count = ?
+                WHERE id = ?
+                """,
+                (
+                    completed_at,
+                    result.files_scanned,
+                    result.files_hashed,
+                    result.candidate_files,
+                    len(result.duplicate_groups),
+                    duplicate_file_count,
+                    len(result.issues),
+                    scan_id,
+                ),
+            )
+
+    def fail_scan(
+        self,
+        scan_id: int,
+        completed_at: str,
+        error_message: str,
+    ) -> None:
+        with self._connect() as connection:
+            connection.execute(
+                """
+                UPDATE scans
+                SET status = 'failed', phase = 'failed',
+                    completed_at = ?, error_message = ?
+                WHERE id = ?
+                """,
+                (completed_at, error_message, scan_id),
+            )
+
+    def latest_scan(self) -> dict[str, Any] | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM scans ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def duplicate_groups(self, scan_id: int) -> list[dict[str, Any]]:
+        with self._connect() as connection:
+            groups = connection.execute(
+                """
+                SELECT groups.id, groups.size_bytes, groups.sha256
+                FROM duplicate_groups AS groups
+                JOIN duplicate_files AS files ON files.group_id = groups.id
+                WHERE groups.scan_id = ? AND files.deleted_at IS NULL
+                GROUP BY groups.id
+                HAVING COUNT(files.id) >= 2
+                ORDER BY groups.size_bytes, groups.sha256
+                """,
+                (scan_id,),
+            ).fetchall()
+            results: list[dict[str, Any]] = []
+            for group in groups:
+                files = connection.execute(
+                    """
+                    SELECT files.id, files.path, files.modified_at,
+                        files.image_format, files.width, files.height,
+                        groups.size_bytes
+                    FROM duplicate_files AS files
+                    JOIN duplicate_groups AS groups ON groups.id = files.group_id
+                    WHERE files.group_id = ? AND files.deleted_at IS NULL
+                    ORDER BY files.path
+                    """,
+                    (group["id"],),
+                ).fetchall()
+                results.append(
+                    {
+                        "size_bytes": group["size_bytes"],
+                        "sha256": group["sha256"],
+                        "files": [dict(file) for file in files],
+                    }
+                )
+        return results
+
+    def duplicate_file(self, scan_id: int, file_id: int) -> dict[str, Any] | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT files.*, groups.scan_id, groups.size_bytes, groups.sha256
+                FROM duplicate_files AS files
+                JOIN duplicate_groups AS groups ON groups.id = files.group_id
+                JOIN scans ON scans.id = groups.scan_id
+                WHERE groups.scan_id = ?
+                    AND files.id = ?
+                    AND files.deleted_at IS NULL
+                    AND scans.status = 'completed'
+                    AND (
+                        SELECT COUNT(*)
+                        FROM duplicate_files AS active_files
+                        WHERE active_files.group_id = groups.id
+                            AND active_files.deleted_at IS NULL
+                    ) >= 2
+                """,
+                (scan_id, file_id),
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def mark_duplicate_file_deleted(
+        self,
+        scan_id: int,
+        file_id: int,
+        deleted_at: str,
+    ) -> bool:
+        with self._connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE duplicate_files
+                SET deleted_at = ?
+                WHERE id = ?
+                    AND deleted_at IS NULL
+                    AND group_id IN (
+                        SELECT id FROM duplicate_groups WHERE scan_id = ?
+                    )
+                """,
+                (deleted_at, file_id, scan_id),
+            )
+            if cursor.rowcount != 1:
+                return False
+
+            counts = connection.execute(
+                """
+                SELECT COUNT(*) AS group_count,
+                    COALESCE(SUM(file_count - 1), 0) AS file_count
+                FROM (
+                    SELECT groups.id, COUNT(files.id) AS file_count
+                    FROM duplicate_groups AS groups
+                    JOIN duplicate_files AS files
+                        ON files.group_id = groups.id
+                    WHERE groups.scan_id = ? AND files.deleted_at IS NULL
+                    GROUP BY groups.id
+                    HAVING COUNT(files.id) >= 2
+                )
+                """,
+                (scan_id,),
+            ).fetchone()
+            connection.execute(
+                """
+                UPDATE scans
+                SET duplicate_groups = ?, duplicate_files = ?
+                WHERE id = ?
+                """,
+                (counts["group_count"], counts["file_count"], scan_id),
+            )
+        return True
+
+    def scan_issues(self, scan_id: int) -> list[dict[str, str]]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT path, message
+                FROM scan_issues
+                WHERE scan_id = ?
+                ORDER BY path
+                """,
+                (scan_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        connection = sqlite3.connect(self.path, timeout=30)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
+        try:
+            yield connection
+            connection.commit()
+        except BaseException:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()

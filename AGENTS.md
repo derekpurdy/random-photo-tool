@@ -1,0 +1,13 @@
+## Project guidance
+
+- The app is a Python/FastAPI service. Run `python -m pytest` after changes.
+- Keep photo scanning read-only. File deletion must stay behind explicit
+  confirmation and verify that the selected file is still an unchanged member
+  of a duplicate group from the latest completed scan.
+- Restrict filesystem access to the configured photo root. Do not accept
+  arbitrary filesystem paths from API callers.
+- Keep the photo directory, SQLite configuration data, and app code in their
+  separate configured locations.
+- Update `README.md` and `CHANGELOG.md` when user-visible behavior changes.
+- Keep the Docker image buildable with `docker build .`; keep the Compose
+  service bound to localhost unless access control is added.

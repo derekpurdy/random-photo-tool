@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <meta name="theme-color" content="#101a2b">
+    <title>Random Photo Tool</title>
+    <link rel="stylesheet" href="/static/styles.css">
+    <script src="/static/app.js" defer></script>
+  </head>
+  <body>
+    <main class="page">
+      <header class="topbar">
+        <a class="brand" href="/" aria-label="Random Photo Tool home">
+          <span class="brand-mark" aria-hidden="true">R</span>
+          <span>Random Photo Tool</span>
+        </a>
+        <span class="privacy-note">
+          <span class="privacy-dot" aria-hidden="true"></span>
+          Your photos stay on this server
+        </span>
+      </header>
+
+      <section class="hero">
+        <div class="hero-copy">
+          <p class="eyebrow">PHOTO LIBRARY CLEANUP</p>
+          <h1>Find the copies.<br><span>Keep the moments.</span></h1>
+          <p class="intro">
+            Compare identical images side by side. Review every detail, then
+            choose exactly which copy to remove.
+          </p>
+        </div>
+        <button id="scan-button" class="scan-button" type="button">
+          <span aria-hidden="true">↻</span>
+          Scan photos
+        </button>
+      </section>
+
+      <section class="overview" aria-live="polite">
+        <div class="status-block">
+          <span id="status-indicator" class="status-indicator"></span>
+          <div>
+            <h2 id="status-title">Loading scan status…</h2>
+            <p id="status-message" class="status-message"></p>
+          </div>
+        </div>
+        <div id="progress-track" class="progress-track" hidden>
+          <div id="progress-bar" class="progress-bar"></div>
+        </div>
+        <dl id="scan-summary" class="scan-summary" hidden>
+          <div>
+            <dt>Images checked</dt>
+            <dd id="files-scanned">0</dd>
+          </div>
+          <div>
+            <dt>Duplicate sets</dt>
+            <dd id="duplicate-groups">0</dd>
+          </div>
+          <div>
+            <dt>Extra copies</dt>
+            <dd id="duplicate-files">0</dd>
+          </div>
+          <div>
+            <dt>Scan warnings</dt>
+            <dd id="issue-count">0</dd>
+          </div>
+        </dl>
+      </section>
+
+      <section class="results-section">
+        <div class="results-heading">
+          <div>
+            <p class="eyebrow">REVIEW &amp; REMOVE</p>
+            <h2>Duplicate images</h2>
+          </div>
+          <span id="result-count" class="result-count"></span>
+        </div>
+        <div id="results" class="results-list">
+          <div class="empty-state">
+            <span class="empty-icon" aria-hidden="true">▧</span>
+            <h3>No scan results yet</h3>
+            <p>Start a scan to find identical images in your library.</p>
+          </div>
+        </div>
+      </section>
+
+      <section id="issues-section" class="issues-section" hidden>
+        <h2>Images that need attention</h2>
+        <p>These image files could not be read during the scan.</p>
+        <ul id="issues-list"></ul>
+      </section>
+
+      <footer class="page-footer">
+        Deletion is permanent. Each removal requires confirmation.
+      </footer>
+    </main>
+
+    <dialog id="delete-dialog" class="delete-dialog">
+      <div class="dialog-icon" aria-hidden="true">!</div>
+      <p class="eyebrow">CONFIRM REMOVAL</p>
+      <h2>Delete this image?</h2>
+      <p class="dialog-warning">
+        This permanently removes the selected file from your photo library.
+        This action cannot be undone.
+      </p>
+      <div id="delete-file-details" class="delete-file-details"></div>
+      <p id="delete-error" class="delete-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button id="cancel-delete" class="secondary-button" type="button">
+          Keep image
+        </button>
+        <button id="confirm-delete" class="danger-button" type="button">
+          Delete permanently
+        </button>
+      </div>
+    </dialog>
+  </body>
+</html>

@@ -1,0 +1,22 @@
+services:
+  web:
+    build:
+      context: .
+      args:
+        APP_GID: ${PGID:-1000}
+        APP_UID: ${PUID:-1000}
+    environment:
+      DATABASE_PATH: /config/random-photo-tool.sqlite3
+      PHOTO_ROOT: /media/photos
+      SCAN_ON_STARTUP: ${SCAN_ON_STARTUP:-true}
+    ports:
+      - "127.0.0.1:${APP_PORT:-8000}:8000"
+    restart: unless-stopped
+    volumes:
+      - type: bind
+        source: ${PHOTO_SOURCE:?Set PHOTO_SOURCE in .env}
+        target: /media/photos
+      - type: bind
+        source: ./config
+        target: /config
+

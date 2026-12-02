@@ -1,0 +1,10 @@
+.git
+.github
+.pytest_cache
+__pycache__
+*.py[cod]
+.env
+.venv
+tests
+config/*.sqlite3*
+requirements-dev.txt

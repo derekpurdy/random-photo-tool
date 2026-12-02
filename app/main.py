@@ -1,0 +1,289 @@
+from __future__ import annotations
+
+import logging
+import os
+import threading
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+from fastapi import FastAPI, HTTPException, Request, status
+from fastapi.responses import HTMLResponse, Response
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+
+from app.database import Database
+from app.image_files import (
+    ScannedFileChangedError,
+    make_preview,
+    resolve_scanned_image,
+    verify_scanned_image,
+)
+from app.scanner import scan_directory
+
+logger = logging.getLogger(__name__)
+BASE_DIR = Path(__file__).resolve().parent
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _environment_flag(name: str, default: bool) -> bool:
+    value = os.getenv(name)
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+class ScanAlreadyRunningError(Exception):
+    pass
+
+
+class ScanManager:
+    def __init__(self, photo_root: Path, database: Database) -> None:
+        self.photo_root = photo_root
+        self.database = database
+        self._lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+
+    def start_scan(self) -> dict[str, Any]:
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                raise ScanAlreadyRunningError
+
+            scan = self.database.create_scan(_now())
+            thread = threading.Thread(
+                target=self._run_scan,
+                args=(scan["id"],),
+                name=f"photo-scan-{scan['id']}",
+                daemon=True,
+            )
+            self._thread = thread
+            thread.start()
+            return scan
+
+    def run_when_idle(self, action: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                raise ScanAlreadyRunningError
+            return action()
+
+    def _run_scan(self, scan_id: int) -> None:
+        try:
+            result = scan_directory(
+                self.photo_root,
+                progress=lambda phase, scanned, hashed, candidates: (
+                    self.database.update_progress(
+                        scan_id, phase, scanned, hashed, candidates
+                    )
+                ),
+            )
+            self.database.complete_scan(scan_id, result, _now())
+            logger.info(
+                "Scan %s completed: %d files, %d duplicate groups, %d issues",
+                scan_id,
+                result.files_scanned,
+                len(result.duplicate_groups),
+                len(result.issues),
+            )
+        except Exception as error:
+            logger.exception("Scan %s failed", scan_id)
+            self.database.fail_scan(scan_id, _now(), str(error))
+
+
+def create_app(
+    photo_root: Path | None = None,
+    database_path: Path | None = None,
+    scan_on_startup: bool | None = None,
+) -> FastAPI:
+    configured_photo_root = photo_root or Path(
+        os.getenv("PHOTO_ROOT", "/media/photos")
+    )
+    configured_database_path = database_path or Path(
+        os.getenv("DATABASE_PATH", "/config/random-photo-tool.sqlite3")
+    )
+    startup_scan = (
+        scan_on_startup
+        if scan_on_startup is not None
+        else _environment_flag("SCAN_ON_STARTUP", True)
+    )
+
+    database = Database(configured_database_path)
+    scan_manager = ScanManager(configured_photo_root, database)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):
+        database.initialize()
+        database.mark_running_scans_interrupted(_now())
+        if startup_scan:
+            scan_manager.start_scan()
+        yield
+
+    app = FastAPI(title="Random Photo Tool", lifespan=lifespan)
+    app.state.database = database
+    app.state.scan_manager = scan_manager
+    app.mount(
+        "/static",
+        StaticFiles(directory=BASE_DIR / "static"),
+        name="static",
+    )
+    templates = Jinja2Templates(directory=BASE_DIR / "templates")
+
+    @app.get("/", response_class=HTMLResponse)
+    async def index(request: Request) -> HTMLResponse:
+        return templates.TemplateResponse(
+            request=request,
+            name="index.html",
+            context={},
+        )
+
+    @app.get("/healthz")
+    async def health() -> dict[str, str]:
+        return {"status": "ok"}
+
+    @app.get("/api/scans/latest")
+    async def latest_scan() -> dict[str, Any]:
+        return {"scan": database.latest_scan()}
+
+    @app.post("/api/scans", status_code=status.HTTP_202_ACCEPTED)
+    async def start_scan() -> dict[str, Any]:
+        try:
+            scan = scan_manager.start_scan()
+        except ScanAlreadyRunningError as error:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A scan is already running.",
+            ) from error
+        return {"scan": scan}
+
+    @app.get("/api/scans/{scan_id}/duplicates")
+    async def duplicate_groups(scan_id: int) -> dict[str, Any]:
+        scan = database.latest_scan()
+        if scan is None or scan["id"] != scan_id or scan["status"] != "completed":
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Scan not found.",
+            )
+        return {
+            "scan_id": scan_id,
+            "groups": database.duplicate_groups(scan_id),
+        }
+
+    @app.get("/api/scans/{scan_id}/issues")
+    async def scan_issues(scan_id: int) -> dict[str, Any]:
+        scan = database.latest_scan()
+        if scan is None or scan["id"] != scan_id or scan["status"] != "completed":
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Scan not found.",
+            )
+        return {"scan_id": scan_id, "issues": database.scan_issues(scan_id)}
+
+    @app.get("/api/scans/{scan_id}/files/{file_id}/preview")
+    async def image_preview(scan_id: int, file_id: int) -> Response:
+        scan = database.latest_scan()
+        if scan is None or scan["id"] != scan_id or scan["status"] != "completed":
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Scan not found.",
+            )
+        file_record = database.duplicate_file(scan_id, file_id)
+        if file_record is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Duplicate image not found.",
+            )
+        try:
+            path = resolve_scanned_image(configured_photo_root, file_record["path"])
+            verify_scanned_image(path, file_record, verify_hash=False)
+            preview = make_preview(path)
+        except ScannedFileChangedError as error:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=str(error),
+            ) from error
+        except OSError as error:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Could not create image preview: {error.strerror or error}",
+            ) from error
+        return Response(
+            content=preview,
+            media_type="image/jpeg",
+            headers={"Cache-Control": "private, max-age=3600"},
+        )
+
+    @app.delete("/api/scans/{scan_id}/files/{file_id}")
+    async def delete_duplicate_image(
+        scan_id: int,
+        file_id: int,
+    ) -> dict[str, Any]:
+        def delete_file() -> dict[str, Any]:
+            scan = database.latest_scan()
+            if (
+                scan is None
+                or scan["id"] != scan_id
+                or scan["status"] != "completed"
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Scan not found. Run a new scan before deleting files.",
+                )
+            file_record = database.duplicate_file(scan_id, file_id)
+            if file_record is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="This image is no longer part of a duplicate group.",
+                )
+            try:
+                path = resolve_scanned_image(
+                    configured_photo_root,
+                    file_record["path"],
+                )
+                verify_scanned_image(path, file_record)
+                path.unlink()
+            except ScannedFileChangedError as error:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=str(error),
+                ) from error
+            except PermissionError as error:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"Permission denied while deleting the image: {error}",
+                ) from error
+            except OSError as error:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Could not delete the image: {error.strerror or error}",
+                ) from error
+
+            if not database.mark_duplicate_file_deleted(
+                scan_id,
+                file_id,
+                _now(),
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="The duplicate result changed. Run a new scan.",
+                )
+            return {
+                "deleted": True,
+                "path": file_record["path"],
+                "scan": database.latest_scan(),
+            }
+
+        try:
+            return scan_manager.run_when_idle(delete_file)
+        except ScanAlreadyRunningError as error:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Wait for the current scan to finish before deleting an image.",
+            ) from error
+
+    return app
+
+
+app = create_app()
