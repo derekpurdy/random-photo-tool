@@ -1,0 +1,21 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>Random Photo Tool</Name>
+  <Repository>ghcr.io/derekpurdy/random-photo-tool:latest</Repository>
+  <Registry>https://github.com/derekpurdy/random-photo-tool/pkgs/container/random-photo-tool</Registry>
+  <Network>bridge</Network>
+  <MyIP/>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/derekpurdy/random-photo-tool/issues</Support>
+  <Project>https://github.com/derekpurdy/random-photo-tool</Project>
+  <Overview>Find duplicate images across your photo library, compare their details, and remove selected copies.</Overview>
+  <Category>Tools:Other</Category>
+  <WebUI>http://[IP]:[PORT:8000]/</WebUI>
+  <TemplateURL>https://raw.githubusercontent.com/derekpurdy/random-photo-tool/main/templates/random-photo-tool.xml</TemplateURL>
+  <ExtraParams>--user=99:100</ExtraParams>
+  <Config Name="Web UI Port" Target="8000" Default="8000" Mode="tcp" Description="Web interface port" Type="Port" Display="always" Required="true" Mask="false">8000</Config>
+  <Config Name="Photo Library" Target="/media/photos" Default="" Mode="rw" Description="Photo directory to scan. Confirmed deletions are permanent." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/photos</Config>
+  <Config Name="App Configuration" Target="/config" Default="" Mode="rw" Description="Persistent database and application data" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/random-photo-tool</Config>
+  <Config Name="Scan On Startup" Target="SCAN_ON_STARTUP" Default="true" Mode="" Description="Start a scan when the container launches" Type="Variable" Display="always" Required="false" Mask="false">true</Config>
+</Container>

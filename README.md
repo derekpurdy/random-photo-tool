@@ -45,6 +45,18 @@ permanent and should only be enabled for photo directories you intend to
 manage. To expose the web app on another interface, change the host binding
 in `compose.yaml` and configure suitable network access controls first.
 
+### Unraid
+
+The Unraid template is available at
+[templates/random-photo-tool.xml](./templates/random-photo-tool.xml).
+It maps the photo library to `/media/photos`, persists the database under
+`/config`, and runs as Unraid's common `nobody:users` IDs (`99:100`). Adjust
+the host paths and permissions to match your shares. The photo path must be
+writable for confirmed deletions.
+
+The GHCR package must be public for Unraid to pull it without registry
+credentials. If it remains private, configure GHCR authentication in Unraid.
+
 ### Local development
 
 Python 3.12 or newer is required.
