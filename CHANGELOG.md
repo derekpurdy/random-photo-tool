@@ -5,6 +5,7 @@
 - Start scans without a `/media/photos` mount by using the container-local
   `/data/photos` directory.
 - Detect photo-root identity changes at startup and clear stale scan results.
+- Avoid slow startup cleanup when a photo-root identity changes.
 - Prevent cached scan status from keeping the page polling after completion,
   and immediately recheck status when live results close.
 

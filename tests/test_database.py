@@ -363,3 +363,52 @@ def test_incomplete_walk_preserves_unobserved_catalog_entries(
 
     database.update_photo_root_identity(str(tmp_path), 2, 2)
     assert database.file_catalog(tmp_path) == {}
+
+
+def test_photo_root_identity_change_clears_all_scan_data(
+    tmp_path: Path,
+) -> None:
+    database_path = tmp_path / "config" / "test.sqlite3"
+    database = Database(database_path)
+    database.initialize()
+    assert not database.update_photo_root_identity(str(tmp_path), 1, 1)
+
+    files = (
+        scanned_file(tmp_path, "one.jpg", sha256="same-hash"),
+        scanned_file(tmp_path, "two.jpg", sha256="same-hash"),
+    )
+    scan = database.create_scan("2024-01-01T00:00:00+00:00")
+    database.complete_scan(
+        scan["id"],
+        ScanResult(
+            files_scanned=2,
+            files_hashed=2,
+            candidate_files=2,
+            duplicate_groups=(
+                DuplicateGroup(
+                    size_bytes=123,
+                    sha256="same-hash",
+                    files=files,
+                ),
+            ),
+            issues=(),
+            catalog_files=files,
+            observed_paths=tuple(file.path for file in files),
+        ),
+        "2024-01-01T00:01:00+00:00",
+    )
+
+    assert database.update_photo_root_identity(str(tmp_path), 1, 2)
+    with sqlite3.connect(database_path) as connection:
+        row_counts = [
+            connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            for table in (
+                "scans",
+                "duplicate_groups",
+                "duplicate_files",
+                "scan_issues",
+                "photo_file_catalog",
+            )
+        ]
+
+    assert row_counts == [0] * 5

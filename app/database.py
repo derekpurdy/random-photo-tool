@@ -189,6 +189,10 @@ class Database:
             ):
                 return False
 
+            connection.execute("DELETE FROM duplicate_files")
+            connection.execute("DELETE FROM duplicate_groups")
+            connection.execute("DELETE FROM scan_issues")
+            connection.execute("DELETE FROM photo_file_catalog")
             connection.execute("DELETE FROM scans")
             connection.execute(
                 """
