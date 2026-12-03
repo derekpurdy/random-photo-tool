@@ -41,8 +41,8 @@ support enabled through `pillow-heif`.
   absent
 - Footer link to the project repository on GitHub
 - Web port bound to localhost by default
-- Timestamped application and request logs in Docker output, using the
-  configured container timezone
+- Timestamped application and request logs in Docker output, using container
+  local time
 
 ### Quick start with Docker Compose
 
