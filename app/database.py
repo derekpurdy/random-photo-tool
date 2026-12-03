@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
 from app.scanner import ScannedFile, ScanResult
+
+logger = logging.getLogger(__name__)
 
 
 class Database:
@@ -189,6 +192,10 @@ class Database:
             ):
                 return False
 
+            logger.warning(
+                "Photo root identity changed; clearing saved scan data for %s",
+                path,
+            )
             connection.execute("DELETE FROM duplicate_files")
             connection.execute("DELETE FROM duplicate_groups")
             connection.execute("DELETE FROM scan_issues")

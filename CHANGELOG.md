@@ -22,6 +22,7 @@
   timezone.
 - Add a GitHub repository link to the main page footer.
 - Add container-local timestamps to application and request logs.
+- Log photo-root cleanup before it starts and after it completes.
 - Initial Dockerized web app for finding duplicate files in a mounted photo
   directory.
 - Image-only duplicate gallery with previews, file details, and confirmed
