@@ -324,6 +324,10 @@ async function refreshStatus(skipLiveResults = false) {
   scanSummary.hidden = false;
   document.querySelector("#files-scanned").textContent =
     scan.files_scanned.toLocaleString();
+  document.querySelector("#files-reused").textContent =
+    scan.files_reused.toLocaleString();
+  document.querySelector("#files-hashed").textContent =
+    scan.files_hashed.toLocaleString();
   document.querySelector("#duplicate-groups").textContent =
     scan.duplicate_groups.toLocaleString();
   document.querySelector("#duplicate-files").textContent =
@@ -353,7 +357,9 @@ async function refreshStatus(skipLiveResults = false) {
   } else if (scan.status === "completed") {
     setStatus(
       "completed",
-      `Finished ${formatDate(scan.completed_at)}.`,
+      `Finished ${formatDate(scan.completed_at)}. Cached hashes reused: ` +
+        `${scan.files_reused.toLocaleString()}. New hash attempts: ` +
+        `${scan.files_hashed.toLocaleString()}.`,
     );
     await loadDetails(scan);
   } else {

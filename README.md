@@ -34,6 +34,8 @@ support enabled through `pillow-heif`.
 - Explicitly confirmed removal of a selected duplicate image
 - Explicitly confirmed removal of a selected image from a similar pair
 - Progress, scan summaries, and warnings for unreadable or changing files
+- Completed scan summaries show cached SHA-256 hashes reused and new hash
+  attempts
 - Live identical and similar-match previews while a scan is running; deletion
   remains available only after the scan completes
 - SQLite-backed scan status and results stored in the local `config/` directory
