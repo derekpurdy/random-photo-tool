@@ -159,6 +159,18 @@ class Database:
                 connection.execute(
                     "ALTER TABLE photo_file_catalog ADD COLUMN perceptual_hash TEXT"
                 )
+            connection.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_duplicate_groups_scan_match_score
+                ON duplicate_groups (scan_id, match_type, similarity)
+                """
+            )
+            connection.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_duplicate_files_group_deleted
+                ON duplicate_files (group_id, deleted_at)
+                """
+            )
 
     def update_photo_root_identity(
         self,
@@ -571,46 +583,54 @@ class Database:
         minimum_similarity: float,
     ) -> list[dict[str, Any]]:
         with self._connect() as connection:
-            groups = connection.execute(
+            rows = connection.execute(
                 """
-                SELECT groups.id, groups.similarity
+                SELECT groups.id AS group_id, groups.similarity,
+                    files.id, files.path, files.size_bytes,
+                    files.modified_at, files.image_format, files.width,
+                    files.height, files.capture_date, files.keywords_json,
+                    files.latitude, files.longitude
                 FROM duplicate_groups AS groups
                 JOIN duplicate_files AS files ON files.group_id = groups.id
                 WHERE groups.scan_id = ? AND groups.match_type = 'similar'
                     AND groups.similarity >= ? AND files.deleted_at IS NULL
-                GROUP BY groups.id
-                HAVING COUNT(files.id) >= 2
-                ORDER BY groups.similarity DESC, groups.id
+                ORDER BY groups.similarity DESC, groups.id, files.path
                 """,
                 (scan_id, minimum_similarity),
             ).fetchall()
-            results: list[dict[str, Any]] = []
-            for group in groups:
-                files = connection.execute(
-                    """
-                    SELECT files.id, files.path, files.size_bytes,
-                        files.modified_at, files.image_format, files.width,
-                        files.height, files.capture_date, files.keywords_json,
-                        files.latitude, files.longitude
-                    FROM duplicate_files AS files
-                    WHERE files.group_id = ? AND files.deleted_at IS NULL
-                    ORDER BY files.path
-                    """,
-                    (group["id"],),
-                ).fetchall()
-                file_results = []
-                for file in files:
-                    file_result = dict(file)
-                    file_result["keywords"] = json.loads(
-                        file_result.pop("keywords_json")
+
+        results: list[dict[str, Any]] = []
+        current_group_id: int | None = None
+        current_similarity: float | None = None
+        current_files: list[dict[str, Any]] = []
+        for row in rows:
+            if row["group_id"] != current_group_id:
+                if current_group_id is not None and len(current_files) >= 2:
+                    results.append(
+                        {
+                            "similarity": current_similarity,
+                            "files": current_files,
+                        }
                     )
-                    file_results.append(file_result)
-                results.append(
-                    {
-                        "similarity": group["similarity"],
-                        "files": file_results,
-                    }
-                )
+                current_group_id = row["group_id"]
+                current_similarity = row["similarity"]
+                current_files = []
+
+            file_result = dict(row)
+            file_result.pop("group_id")
+            file_result.pop("similarity")
+            file_result["keywords"] = json.loads(
+                file_result.pop("keywords_json")
+            )
+            current_files.append(file_result)
+
+        if current_group_id is not None and len(current_files) >= 2:
+            results.append(
+                {
+                    "similarity": current_similarity,
+                    "files": current_files,
+                }
+            )
         return results
 
     def duplicate_file(self, scan_id: int, file_id: int) -> dict[str, Any] | None:

@@ -1,4 +1,5 @@
 import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
 
 from app.database import Database
@@ -282,7 +283,22 @@ def test_similar_groups_persist_scores_and_delete_all_pair_references(
         "2024-01-01T00:01:00+00:00",
     )
 
-    similar_groups = database.similar_groups(scan["id"], 98)
+    queries: list[str] = []
+    connect = database._connect
+
+    @contextmanager
+    def traced_connect():
+        with connect() as connection:
+            connection.set_trace_callback(queries.append)
+            yield connection
+
+    database._connect = traced_connect
+    try:
+        similar_groups = database.similar_groups(scan["id"], 98)
+    finally:
+        database._connect = connect
+
+    assert sum(query.lstrip().upper().startswith("SELECT") for query in queries) == 1
     assert len(similar_groups) == 1
     assert similar_groups[0]["similarity"] == 98.4
     assert similar_groups[0]["files"][1]["size_bytes"] == 456

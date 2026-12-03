@@ -464,7 +464,7 @@ def create_app(
         )
 
     @app.get("/api/scans/{scan_id}/similar")
-    async def similar_groups(
+    def similar_groups(
         scan_id: int,
         minimum_similarity: float = Query(
             default=SIMILARITY_MINIMUM,

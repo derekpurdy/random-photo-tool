@@ -8,6 +8,7 @@
 - Avoid slow startup cleanup when a photo-root identity changes.
 - Prevent cached scan status from keeping the page polling after completion,
   and immediately recheck status when live results close.
+- Avoid blocking the web server while loading large similar-image result sets.
 
 ### Added
 
