@@ -260,6 +260,8 @@ def test_manual_scan_returns_image_duplicate_results(tmp_path: Path) -> None:
         scan = wait_for_scan(client)
 
         assert scan["status"] == "completed"
+        latest = client.get("/api/scans/latest")
+        assert latest.headers["cache-control"] == "no-store"
         assert scan["files_scanned"] == 2
         assert scan["duplicate_files"] == 1
         groups = client.get(f"/api/scans/{scan_id}/duplicates")

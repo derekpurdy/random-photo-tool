@@ -295,22 +295,23 @@ async function loadDetails(scan) {
 
 async function loadLiveResults(scan) {
   const response = await fetch(`/api/scans/${scan.id}/live`);
-  if (response.status === 404) return;
+  if (response.status === 404) return false;
   if (!response.ok) throw new Error("Could not load live scan results.");
   const data = await response.json();
   if (
     scan.id !== displayedScanId
     || statusIndicator.dataset.status !== "running"
   ) {
-    return;
+    return true;
   }
   identicalGroups = data.groups;
   similarGroups = data.similar_groups;
   renderSelectedGroups();
+  return true;
 }
 
-async function refreshStatus() {
-  const response = await fetch("/api/scans/latest");
+async function refreshStatus(skipLiveResults = false) {
+  const response = await fetch("/api/scans/latest", { cache: "no-store" });
   if (!response.ok) throw new Error("Could not load scan status.");
   const { scan } = await response.json();
 
@@ -344,7 +345,10 @@ async function refreshStatus() {
         : `Compared ${comparedCount.toLocaleString()} of ${candidateCount.toLocaleString()} possible matches; ` +
           `reused ${scan.files_reused.toLocaleString()} cached hashes.`;
     setStatus("running", phase);
-    await loadLiveResults(scan);
+    if (!skipLiveResults && !(await loadLiveResults(scan))) {
+      await refreshStatus(true);
+      return;
+    }
     issuesSection.hidden = true;
   } else if (scan.status === "completed") {
     setStatus(

@@ -359,7 +359,8 @@ def create_app(
         return {"status": "ok"}
 
     @app.get("/api/scans/latest")
-    async def latest_scan() -> dict[str, Any]:
+    async def latest_scan(response: Response) -> dict[str, Any]:
+        response.headers["Cache-Control"] = "no-store"
         return {"scan": database.latest_scan()}
 
     @app.post("/api/scans", status_code=status.HTTP_202_ACCEPTED)

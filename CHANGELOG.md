@@ -5,6 +5,8 @@
 - Start scans without a `/media/photos` mount by using the container-local
   `/data/photos` directory.
 - Detect photo-root identity changes at startup and clear stale scan results.
+- Prevent cached scan status from keeping the page polling after completion,
+  and immediately recheck status when live results close.
 
 ### Added
 
@@ -18,6 +20,7 @@
 - Add optional daily and weekly scans with configurable time and container
   timezone.
 - Add a GitHub repository link to the main page footer.
+- Add timezone-aware timestamps to container application and request logs.
 - Initial Dockerized web app for finding duplicate files in a mounted photo
   directory.
 - Image-only duplicate gallery with previews, file details, and confirmed

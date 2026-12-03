@@ -41,6 +41,8 @@ support enabled through `pillow-heif`.
   absent
 - Footer link to the project repository on GitHub
 - Web port bound to localhost by default
+- Timestamped application and request logs in Docker output, using the
+  configured container timezone
 
 ### Quick start with Docker Compose
 
@@ -87,6 +89,8 @@ The app scans on startup by default. Click **Scan photos** to run another
 scan. Matching images appear in the results as they are found. Set
 `SCAN_ON_STARTUP=false` in `.env` to disable the startup scan.
 Scan data is stored in `config/random-photo-tool.sqlite3`.
+If live results close during a poll, the page immediately rechecks scan status
+and loads the completed results.
 
 Comparison cards show an image's capture date from EXIF, embedded keywords
 from EXIF, IPTC, and XMP metadata, and GPS coordinates when present. Missing
