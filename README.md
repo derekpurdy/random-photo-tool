@@ -27,6 +27,7 @@ support enabled through `pillow-heif`.
 - Duplicate groups based on matching file size and SHA-256 checksum
 - Similar-image pairs scored with perceptual hashes and filterable from
   75% to 100% similarity (85% by default)
+- Similar-image results loaded 10 matches per page
 - Incremental rescans that reuse cached metadata and hashes for unchanged
   images
 - Image previews and details including format, dimensions, path, size,
@@ -105,7 +106,8 @@ the number of matching hash bits. The minimum score can be adjusted from 75%
 to 100%; the initial threshold is 85%. This finds visually similar versions
 such as resized or recompressed images, not different photos that depict the
 same subject. Similarity is approximate, so review each pair carefully before
-using the confirmed delete action.
+using the confirmed delete action. Results are paged 10 matches at a time, and
+the next or previous page loads only that page's matches.
 
 The first scan after upgrading builds a catalog of all readable images.
 It also computes a perceptual hash for each readable image; later scans reuse
@@ -185,6 +187,9 @@ docker pull ghcr.io/derekpurdy/random-photo-tool:latest
 - `POST /api/scans` starts a scan, or returns `409` if one is already running.
 - `GET /api/scans/{scan_id}/duplicates` returns duplicate groups and per-file
   capture dates, embedded keywords, and GPS coordinates when available.
+- `GET /api/scans/{scan_id}/similar` returns up to 10 similar matches per page;
+  `minimum_similarity` and `page` select the score threshold and page. The
+  response includes the total match and page counts.
 - `GET /api/scans/{scan_id}/live` returns partial duplicate and similar groups
   while the scan is running.
 - `GET /api/scans/{scan_id}/live/files/preview?path={relative_path}` serves a

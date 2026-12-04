@@ -34,6 +34,7 @@ logger = logging.getLogger(__name__)
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_PHOTO_ROOT = Path("/media/photos")
 CONTAINER_LOCAL_PHOTO_ROOT = Path("/data/photos")
+SIMILAR_PAGE_SIZE = 10
 
 
 def _now() -> str:
@@ -471,6 +472,7 @@ def create_app(
             ge=SIMILARITY_MINIMUM,
             le=100,
         ),
+        page: int = Query(default=1, ge=1, le=2_147_483_647),
     ) -> dict[str, Any]:
         scan = database.latest_scan()
         if scan is None or scan["id"] != scan_id or scan["status"] != "completed":
@@ -478,10 +480,21 @@ def create_app(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Scan not found.",
             )
+        groups, total_groups = database.similar_groups(
+            scan_id,
+            minimum_similarity,
+            limit=SIMILAR_PAGE_SIZE,
+            offset=(page - 1) * SIMILAR_PAGE_SIZE,
+        )
         return {
             "scan_id": scan_id,
             "minimum_similarity": minimum_similarity,
-            "groups": database.similar_groups(scan_id, minimum_similarity),
+            "page": page,
+            "page_size": SIMILAR_PAGE_SIZE,
+            "total_groups": total_groups,
+            "total_pages": (total_groups + SIMILAR_PAGE_SIZE - 1)
+            // SIMILAR_PAGE_SIZE,
+            "groups": groups,
         }
 
     @app.get("/api/scans/{scan_id}/issues")

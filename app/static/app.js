@@ -8,6 +8,10 @@ const scanSummary = document.querySelector("#scan-summary");
 const resultsTitle = document.querySelector("#results-title");
 const results = document.querySelector("#results");
 const resultCount = document.querySelector("#result-count");
+const similarPagination = document.querySelector("#similar-pagination");
+const similarPageStatus = document.querySelector("#similar-page-status");
+const previousSimilarPage = document.querySelector("#previous-similar-page");
+const nextSimilarPage = document.querySelector("#next-similar-page");
 const issuesSection = document.querySelector("#issues-section");
 const issuesList = document.querySelector("#issues-list");
 const deleteDialog = document.querySelector("#delete-dialog");
@@ -21,6 +25,7 @@ const similarityControl = document.querySelector("#similarity-control");
 const similarityThreshold = document.querySelector("#similarity-threshold");
 const similarityValue = document.querySelector("#similarity-value");
 const defaultDeleteWarning = deleteDialogWarning.textContent.trim();
+const SIMILAR_PAGE_SIZE = 10;
 
 let pollTimer;
 let displayedScanId;
@@ -28,6 +33,13 @@ let pendingDelete;
 let displayedMatchType = "identical";
 let identicalGroups = [];
 let similarGroups = [];
+let similarPage = 1;
+let similarPageCount = 0;
+let similarTotalGroups = 0;
+let similarLoading = false;
+let similarRequestId = 0;
+let similarLoadedScanId;
+let similarLoadedThreshold;
 
 function formatBytes(bytes) {
   if (bytes < 1024) return `${bytes} B`;
@@ -242,13 +254,50 @@ function renderSelectedGroups() {
   resultsTitle.textContent = isSimilar
     ? "Similar images"
     : "Identical images";
-  if (!displayedScanId) return;
+  if (!displayedScanId) {
+    similarPagination.hidden = true;
+    return;
+  }
   const isLive = statusIndicator.dataset.status === "running";
-  const threshold = Number(similarityThreshold.value);
-  const groups = isSimilar
-    ? similarGroups.filter((group) => group.similarity >= threshold)
-    : identicalGroups;
+  if (isSimilar && similarLoading && !isLive) {
+    resultCount.textContent = "Loading";
+    similarPagination.hidden = true;
+    const loading = document.createElement("div");
+    loading.className = "empty-state";
+    loading.setAttribute("role", "status");
+    loading.textContent = "Loading similar matches...";
+    results.replaceChildren(loading);
+    return;
+  }
+
+  let groups = identicalGroups;
+  if (isSimilar && isLive) {
+    const threshold = Number(similarityThreshold.value);
+    const matchingGroups = similarGroups.filter(
+      (group) => group.similarity >= threshold,
+    );
+    similarTotalGroups = matchingGroups.length;
+    similarPageCount = Math.ceil(similarTotalGroups / SIMILAR_PAGE_SIZE);
+    similarPage = Math.min(similarPage, Math.max(1, similarPageCount));
+    const start = (similarPage - 1) * SIMILAR_PAGE_SIZE;
+    groups = matchingGroups.slice(start, start + SIMILAR_PAGE_SIZE);
+  } else if (isSimilar) {
+    groups = similarGroups;
+  }
+
   renderGroups(groups, displayedScanId, isSimilar, isLive);
+  if (isSimilar) {
+    resultCount.textContent =
+      `${similarTotalGroups} match${similarTotalGroups === 1 ? "" : "es"}`;
+    similarPagination.hidden = similarPageCount <= 1;
+    similarPageStatus.textContent =
+      `Page ${similarPage} of ${similarPageCount}`;
+    previousSimilarPage.disabled = similarPage <= 1 || similarLoading;
+    nextSimilarPage.disabled =
+      similarPage >= similarPageCount || similarLoading;
+  } else {
+    similarPagination.hidden = true;
+  }
 }
 
 function selectMatchType(matchType) {
@@ -257,7 +306,81 @@ function selectMatchType(matchType) {
   identicalFilter.setAttribute("aria-pressed", String(!isSimilar));
   similarFilter.setAttribute("aria-pressed", String(isSimilar));
   similarityControl.hidden = !isSimilar;
+  if (
+    isSimilar
+    && statusIndicator.dataset.status === "completed"
+    && !similarLoading
+    && (
+      similarLoadedScanId !== displayedScanId
+      || similarLoadedThreshold !== Number(similarityThreshold.value)
+    )
+  ) {
+    loadSimilarPage(1).catch(showError);
+    return;
+  }
   renderSelectedGroups();
+}
+
+async function loadSimilarPage(page) {
+  if (
+    !displayedScanId
+    || statusIndicator.dataset.status !== "completed"
+  ) {
+    return;
+  }
+
+  const scanId = displayedScanId;
+  const threshold = Number(similarityThreshold.value);
+  const requestId = ++similarRequestId;
+  similarLoading = true;
+  if (displayedMatchType === "similar") renderSelectedGroups();
+
+  try {
+    const response = await fetch(
+      `/api/scans/${scanId}/similar?minimum_similarity=${threshold}&page=${page}`,
+      { cache: "no-store" },
+    );
+    if (!response.ok) throw new Error("Could not load similar matches.");
+    const data = await response.json();
+    if (
+      requestId !== similarRequestId
+      || scanId !== displayedScanId
+      || threshold !== Number(similarityThreshold.value)
+    ) {
+      return;
+    }
+
+    similarGroups = data.groups;
+    similarPage = data.page;
+    similarPageCount = data.total_pages;
+    similarTotalGroups = data.total_groups;
+    similarLoadedScanId = scanId;
+    similarLoadedThreshold = threshold;
+    similarLoading = false;
+    if (displayedMatchType === "similar") renderSelectedGroups();
+  } catch (error) {
+    if (requestId === similarRequestId) {
+      similarLoading = false;
+      if (displayedMatchType === "similar") {
+        similarPagination.hidden = true;
+        resultCount.textContent = "Unavailable";
+        results.replaceChildren();
+      }
+      throw error;
+    }
+  }
+}
+
+function resetSimilarResults() {
+  similarRequestId += 1;
+  similarGroups = [];
+  similarPage = 1;
+  similarPageCount = 0;
+  similarTotalGroups = 0;
+  similarLoading = false;
+  similarLoadedScanId = undefined;
+  similarLoadedThreshold = undefined;
+  similarPagination.hidden = true;
 }
 
 async function loadDetails(scan) {
@@ -265,24 +388,20 @@ async function loadDetails(scan) {
     return;
   }
 
-  const [duplicateResponse, similarResponse, issueResponse] = await Promise.all([
+  similarPage = 1;
+  const [duplicateResponse, issueResponse] = await Promise.all([
     fetch(`/api/scans/${scan.id}/duplicates`),
-    fetch(`/api/scans/${scan.id}/similar?minimum_similarity=75`),
     fetch(`/api/scans/${scan.id}/issues`),
+    loadSimilarPage(1),
   ]);
-  if (
-    !duplicateResponse.ok
-    || !similarResponse.ok
-    || !issueResponse.ok
-  ) {
+  if (scan.id !== displayedScanId) return;
+  if (!duplicateResponse.ok || !issueResponse.ok) {
     throw new Error("Could not load scan results.");
   }
 
   const duplicateData = await duplicateResponse.json();
-  const similarData = await similarResponse.json();
   const issueData = await issueResponse.json();
   identicalGroups = duplicateData.groups;
-  similarGroups = similarData.groups;
   renderSelectedGroups();
   issuesList.replaceChildren();
   issuesSection.hidden = issueData.issues.length === 0;
@@ -320,6 +439,10 @@ async function refreshStatus(skipLiveResults = false) {
     return;
   }
 
+  if (scan.id !== displayedScanId) {
+    resetSimilarResults();
+    identicalGroups = [];
+  }
   displayedScanId = scan.id;
   scanSummary.hidden = false;
   document.querySelector("#files-scanned").textContent =
@@ -387,6 +510,18 @@ function showDeleteDialog(button) {
   deleteDialog.showModal();
 }
 
+function changeSimilarPage(direction) {
+  if (similarLoading) return;
+  const page = similarPage + direction;
+  if (page < 1 || page > similarPageCount) return;
+  if (statusIndicator.dataset.status === "running") {
+    similarPage = page;
+    renderSelectedGroups();
+    return;
+  }
+  loadSimilarPage(page).catch(showError);
+}
+
 results.addEventListener("click", (event) => {
   const button = event.target.closest(".delete-button");
   if (button) showDeleteDialog(button);
@@ -422,8 +557,15 @@ identicalFilter.addEventListener("click", () => selectMatchType("identical"));
 similarFilter.addEventListener("click", () => selectMatchType("similar"));
 similarityThreshold.addEventListener("input", () => {
   similarityValue.textContent = `${similarityThreshold.value}%`;
-  renderSelectedGroups();
+  similarPage = 1;
+  if (statusIndicator.dataset.status === "completed") {
+    loadSimilarPage(1).catch(showError);
+  } else {
+    renderSelectedGroups();
+  }
 });
+previousSimilarPage.addEventListener("click", () => changeSimilarPage(-1));
+nextSimilarPage.addEventListener("click", () => changeSimilarPage(1));
 
 scanButton.addEventListener("click", async () => {
   scanButton.disabled = true;

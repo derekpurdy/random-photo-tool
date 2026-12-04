@@ -581,29 +581,59 @@ class Database:
         self,
         scan_id: int,
         minimum_similarity: float,
-    ) -> list[dict[str, Any]]:
+        *,
+        limit: int,
+        offset: int,
+    ) -> tuple[list[dict[str, Any]], int]:
         with self._connect() as connection:
             rows = connection.execute(
                 """
-                SELECT groups.id AS group_id, groups.similarity,
+                WITH matching_groups AS (
+                    SELECT groups.id, groups.similarity
+                    FROM duplicate_groups AS groups
+                    JOIN duplicate_files AS files
+                        ON files.group_id = groups.id
+                    WHERE groups.scan_id = ?
+                        AND groups.match_type = 'similar'
+                        AND groups.similarity >= ?
+                        AND files.deleted_at IS NULL
+                    GROUP BY groups.id, groups.similarity
+                    HAVING COUNT(files.id) >= 2
+                ),
+                total_groups AS (
+                    SELECT COUNT(*) AS total FROM matching_groups
+                ),
+                paged_groups AS (
+                    SELECT id, similarity
+                    FROM matching_groups
+                    ORDER BY similarity DESC, id
+                    LIMIT ? OFFSET ?
+                )
+                SELECT total_groups.total AS total_groups,
+                    paged_groups.id AS group_id, paged_groups.similarity,
                     files.id, files.path, files.size_bytes,
                     files.modified_at, files.image_format, files.width,
                     files.height, files.capture_date, files.keywords_json,
                     files.latitude, files.longitude
-                FROM duplicate_groups AS groups
-                JOIN duplicate_files AS files ON files.group_id = groups.id
-                WHERE groups.scan_id = ? AND groups.match_type = 'similar'
-                    AND groups.similarity >= ? AND files.deleted_at IS NULL
-                ORDER BY groups.similarity DESC, groups.id, files.path
+                FROM total_groups
+                LEFT JOIN paged_groups ON 1 = 1
+                LEFT JOIN duplicate_files AS files
+                    ON files.group_id = paged_groups.id
+                    AND files.deleted_at IS NULL
+                ORDER BY paged_groups.similarity DESC,
+                    paged_groups.id, files.path
                 """,
-                (scan_id, minimum_similarity),
+                (scan_id, minimum_similarity, limit, offset),
             ).fetchall()
 
         results: list[dict[str, Any]] = []
+        total_groups = int(rows[0]["total_groups"]) if rows else 0
         current_group_id: int | None = None
         current_similarity: float | None = None
         current_files: list[dict[str, Any]] = []
         for row in rows:
+            if row["group_id"] is None:
+                continue
             if row["group_id"] != current_group_id:
                 if current_group_id is not None and len(current_files) >= 2:
                     results.append(
@@ -617,6 +647,7 @@ class Database:
                 current_files = []
 
             file_result = dict(row)
+            file_result.pop("total_groups")
             file_result.pop("group_id")
             file_result.pop("similarity")
             file_result["keywords"] = json.loads(
@@ -631,7 +662,7 @@ class Database:
                     "files": current_files,
                 }
             )
-        return results
+        return results, total_groups
 
     def duplicate_file(self, scan_id: int, file_id: int) -> dict[str, Any] | None:
         with self._connect() as connection:

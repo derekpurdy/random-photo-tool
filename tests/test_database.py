@@ -275,9 +275,12 @@ def test_similar_groups_persist_scores_and_delete_all_pair_references(
             duplicate_groups=(),
             issues=(),
             catalog_files=(first, second, third),
-            similar_groups=(
-                SimilarGroup(similarity=98.4, files=(first, second)),
-                SimilarGroup(similarity=96.9, files=(first, third)),
+            similar_groups=tuple(
+                SimilarGroup(
+                    similarity=98.4 - index * 0.1,
+                    files=(first, second if index % 2 == 0 else third),
+                )
+                for index in range(12)
             ),
         ),
         "2024-01-01T00:01:00+00:00",
@@ -294,15 +297,44 @@ def test_similar_groups_persist_scores_and_delete_all_pair_references(
 
     database._connect = traced_connect
     try:
-        similar_groups = database.similar_groups(scan["id"], 98)
+        first_page, total_groups = database.similar_groups(
+            scan["id"],
+            75,
+            limit=10,
+            offset=0,
+        )
     finally:
         database._connect = connect
 
-    assert sum(query.lstrip().upper().startswith("SELECT") for query in queries) == 1
-    assert len(similar_groups) == 1
-    assert similar_groups[0]["similarity"] == 98.4
-    assert similar_groups[0]["files"][1]["size_bytes"] == 456
-    file_id = similar_groups[0]["files"][0]["id"]
+    assert sum(
+        query.lstrip().upper().startswith(("SELECT", "WITH")) for query in queries
+    ) == 1
+    assert total_groups == 12
+    assert len(first_page) == 10
+    assert first_page[0]["similarity"] == 98.4
+    assert first_page[0]["files"][1]["size_bytes"] == 456
+    assert "total_groups" not in first_page[0]["files"][0]
+
+    second_page, second_page_total = database.similar_groups(
+        scan["id"],
+        75,
+        limit=10,
+        offset=10,
+    )
+    assert second_page_total == 12
+    assert len(second_page) == 2
+    assert second_page[0]["similarity"] == 97.4
+
+    filtered_groups, filtered_total = database.similar_groups(
+        scan["id"],
+        98,
+        limit=10,
+        offset=0,
+    )
+    assert filtered_total == 5
+    assert len(filtered_groups) == 5
+
+    file_id = first_page[0]["files"][0]["id"]
     file_record = database.duplicate_file(scan["id"], file_id)
     assert file_record is not None
     assert file_record["sha256"] == "first-hash"
@@ -313,7 +345,14 @@ def test_similar_groups_persist_scores_and_delete_all_pair_references(
         file_id,
         "2024-01-01T00:02:00+00:00",
     )
-    assert database.similar_groups(scan["id"], 75) == []
+    remaining_groups, remaining_total = database.similar_groups(
+        scan["id"],
+        75,
+        limit=10,
+        offset=0,
+    )
+    assert remaining_groups == []
+    assert remaining_total == 0
 
 
 def test_incomplete_walk_preserves_unobserved_catalog_entries(

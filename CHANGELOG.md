@@ -12,6 +12,7 @@
 
 ### Added
 
+- Paginate similar-photo matches 10 at a time with previous and next controls.
 - Show cached SHA-256 hashes reused and new hash attempts when a scan completes.
 - Add a current app screenshot to the README.
 - Stream live identical and similar-photo results with previews during scans.

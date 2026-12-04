@@ -130,6 +130,34 @@
             <p>Start a scan to find identical and similar images.</p>
           </div>
         </div>
+        <nav
+          id="similar-pagination"
+          class="similar-pagination"
+          aria-label="Similar match pages"
+          hidden
+        >
+          <button
+            id="previous-similar-page"
+            type="button"
+            aria-label="Previous page of similar matches"
+            disabled
+          >
+            Previous
+          </button>
+          <span
+            id="similar-page-status"
+            class="similar-page-status"
+            aria-live="polite"
+          ></span>
+          <button
+            id="next-similar-page"
+            type="button"
+            aria-label="Next page of similar matches"
+            disabled
+          >
+            Next
+          </button>
+        </nav>
       </section>
 
       <section id="issues-section" class="issues-section" hidden>

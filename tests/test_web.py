@@ -430,25 +430,44 @@ def test_similar_photo_api_filter_and_confirmed_delete(
             f"/api/scans/{scan['id']}/similar?minimum_similarity=75"
         )
         assert similar_response.status_code == 200
-        groups = similar_response.json()["groups"]
+        similar_data = similar_response.json()
+        groups = similar_data["groups"]
+        assert similar_data["page"] == 1
+        assert similar_data["page_size"] == 10
+        assert similar_data["total_groups"] == 1
+        assert similar_data["total_pages"] == 1
         assert len(groups) == 1
         group = groups[0]
         assert 75 <= group["similarity"] < 100
+
+        empty_page = client.get(
+            f"/api/scans/{scan['id']}/similar?minimum_similarity=75&page=2"
+        )
+        assert empty_page.json()["groups"] == []
+        assert empty_page.json()["total_groups"] == 1
 
         too_high = client.get(
             f"/api/scans/{scan['id']}/similar"
             f"?minimum_similarity={group['similarity'] + 0.1}"
         )
         assert too_high.json()["groups"] == []
+        assert too_high.json()["total_groups"] == 0
+
+        invalid_page = client.get(
+            f"/api/scans/{scan['id']}/similar?minimum_similarity=75&page=0"
+        )
+        assert invalid_page.status_code == 422
 
         file_id = group["files"][0]["id"]
         delete_response = client.delete(
             f"/api/scans/{scan['id']}/files/{file_id}"
         )
         assert delete_response.status_code == 200
-        assert client.get(
+        empty_after_delete = client.get(
             f"/api/scans/{scan['id']}/similar?minimum_similarity=75"
-        ).json()["groups"] == []
+        ).json()
+        assert empty_after_delete["groups"] == []
+        assert empty_after_delete["total_groups"] == 0
 
     assert not (photo_root / group["files"][0]["path"]).exists()
 
@@ -507,6 +526,9 @@ def test_home_page_has_github_repository_link_in_footer(tmp_path: Path) -> None:
     assert 'id="identical-filter"' in response.text
     assert 'id="similar-filter"' in response.text
     assert 'id="similarity-threshold"' in response.text
+    assert 'id="similar-pagination"' in response.text
+    assert 'id="previous-similar-page"' in response.text
+    assert 'id="next-similar-page"' in response.text
 
 
 def test_startup_uses_container_local_directory_when_default_mount_is_missing(
